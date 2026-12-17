@@ -12,6 +12,7 @@
 #     sees draws by repetition
 #   - game_status declares draws by threefold repetition and fifty moves
 #   - the first search of a game clears its scratch area, the next keeps it
+#   - PAWNW, PAWNB, ROOKW and ROOKB (pterms) follow the board
 #   - the program carries the version of the build (shown on the title
 #     screen)
 #
@@ -465,12 +466,37 @@ def version_text():
     print(f'version: {v} OK')
 
 
+def check_bitboards(e, games=20, plies=80):
+    """The pawn and rook bitboards that make keeps match the board"""
+    rnd = random.Random(2)
+    n = 0
+    for g in range(games):
+        b = chess.Board()
+        e.set_position(b.fen())
+        for p in range(plies):
+            if b.is_game_over():
+                break
+            m = rnd.choice([m for m in b.legal_moves
+                            if not m.promotion or m.promotion == chess.QUEEN])
+            e.call('make', emove(m))
+            b.push(m)
+            bd = bytes(e.mu.mem_read(e.r11, 128))
+            for name, code in (('PAWNW', 1), ('PAWNB', 9), ('ROOKW', 4), ('ROOKB', 12)):
+                want = sum(1 << sq for sq in range(64)
+                           if bd[(sq >> 3) * 16 + (sq & 7)] == code)
+                got = struct.unpack('<Q', bytes(e.mu.mem_read(e.r11 + OFF[name], 8)))[0]
+                assert got == want, (name, b.fen())
+            n += 1
+    print(f'pawn and rook bitboards: {n} positions OK')
+
+
 def main():
     version_text()
     scratch_kept()
     e = Engine()
     random_games(e)
     check_split(e)
+    check_bitboards(e)
     check_mstat(e)
     check_see(e)
     perfts(e)

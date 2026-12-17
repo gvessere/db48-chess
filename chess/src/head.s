@@ -245,7 +245,7 @@
         .equ U_GREPL, 3028      @ 1 if that list holds all the games and
                                 @ replaces ChessGames (after a resume)
 @ The position state that make keeps up to date along with the board.
-@ The search saves these nine words (STATEW bytes) and puts them back
+@ The search saves these words (STATEW bytes) and puts them back
 @ after unmake_board
         .equ HASH1, 3032        @ Hash key of the position (two words, see zx)
         .equ HASH2, 3036
@@ -254,30 +254,36 @@
         .equ HMC, 3048          @ Plies since the last capture or pawn move
         .equ OCCW, 3052         @ Squares of the white pieces: bit n is
         .equ OCCB, 3060         @ square n (0..63, a8 first), 2 words each
-        .equ STATEW, 36
-        .equ U_SCR, 3068        @ Scratch area of the search (see SC_)
-        .equ U_TTMASK, 3072     @ Hash table entries - 1
-        .equ U_TLIM, 3076       @ Search time limit (ms)
-        .equ U_TSOFT, 3080      @ No new iteration after this time (ms)
-        .equ U_MAXD, 3084       @ Deepest iteration
-        .equ ELOG, 3088         @ Engine log: the last ELN lines, ELSZ bytes
+        .equ PAWNW, 3068        @ The same for the pawns only (PAWNB =
+        .equ PAWNB, 3076        @ PAWNW + 8), for pterms
+        .equ ROOKW, 3084        @ And for the rooks
+        .equ ROOKB, 3092
+                                @ 3100: free (copy_state moves 3 words
+                                @ at a time)
+        .equ STATEW, 72
+        .equ U_SCR, 3104        @ Scratch area of the search (see SC_)
+        .equ U_TTMASK, 3108     @ Hash table entries - 1
+        .equ U_TLIM, 3112       @ Search time limit (ms)
+        .equ U_TSOFT, 3116      @ No new iteration after this time (ms)
+        .equ U_MAXD, 3120       @ Deepest iteration
+        .equ ELOG, 3124         @ Engine log: the last ELN lines, ELSZ bytes
         .equ ELN, 24            @ each (31 characters and a zero), line
         .equ ELSZ, 32           @ n at ELOG + (n mod ELN) * ELSZ
-        .equ U_MSCROLL, 3856    @ Move list: full moves scrolled back
-        .equ U_HTOP, 3860       @ Moves in the history that can be redone
+        .equ U_MSCROLL, 3892    @ Move list: full moves scrolled back
+        .equ U_HTOP, 3896       @ Moves in the history that can be redone
                                 @ up to (from U_NHIST)
-        .equ U_DEPTH, 3864      @ Depth of the search pass under way
-        .equ U_TTLOG, 3868      @ Hash table size last written to the log
-        .equ U_ESTAT, 3872      @ What the engine does, on the status line
+        .equ U_DEPTH, 3900      @ Depth of the search pass under way
+        .equ U_TTLOG, 3904      @ Hash table size last written to the log
+        .equ U_ESTAT, 3908      @ What the engine does, on the status line
                                 @ when U_MSG is 5: 24 bytes
-        .equ U_EBEST, 3896      @ Best move and score so far, 16 bytes
-        .equ U_KEEP, 3912       @ 1 while the scratch text stays on the RPL
+        .equ U_EBEST, 3932      @ Best move and score so far, 16 bytes
+        .equ U_KEEP, 3948       @ 1 while the scratch text stays on the RPL
                                 @ stack between searches (with_scratch)
-        .equ U_TGEN, 3916       @ Search number, 0..3, in hash table entries
-        .equ U_TTNOISE, 3920    @ Evaluation noise of the hash table entries
-        .equ U_DMCP, 3924       @ DMCP for this calculator (see here)
-        .equ U_SDB, 3928        @ DMCP's system data for this calculator
-        .equ WORK, 3936         @ Size of the whole work area
+        .equ U_TGEN, 3952       @ Search number, 0..3, in hash table entries
+        .equ U_TTNOISE, 3956    @ Evaluation noise of the hash table entries
+        .equ U_DMCP, 3960       @ DMCP for this calculator (see here)
+        .equ U_SDB, 3964        @ DMCP's system data for this calculator
+        .equ WORK, 3972         @ Size of the whole work area
 @ (Offsets added to r11 with add must be ARM modified immediates: a byte
 @ shifted left, like 3072 = 0xC0 << 4. Those used with ldr/str need not.)
 @ Areas shared while nothing else uses them

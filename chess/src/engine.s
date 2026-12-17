@@ -42,8 +42,8 @@
 @
 @  THE POSITION STATE
 @  ------------------
-@  Along with the board, make keeps nine words up to date (HASH1 to OCCB
-@  in head.s), so that nothing has to look at the whole board again:
+@  Along with the board, make keeps these words up to date (HASH1 to
+@  ROOKB in head.s), so that nothing has to look at the whole board again:
 @    HASH1, HASH2  a 64-bit hash key of the position (Zobrist hashing):
 @                  the exclusive or of one key per piece on its square,
 @                  plus keys for the castling rights, the en passant
@@ -57,7 +57,8 @@
 @    HMC           plies since the last capture or pawn move (50 moves)
 @    OCCW, OCCB    the squares of each side's pieces, one bit a square:
 @                  gen goes through them instead of the 64 squares
-@  unmake_board only puts the board back: the search saves the nine
+@    PAWNW .. ROOKB the same for each side's pawns and rooks (pterms)
+@  unmake_board only puts the board back: the search saves these
 @  words before a move and copies them back after it, which is faster
 @  than undoing each change. unmake (used outside the search) works
 @  them out again from the board.
@@ -105,25 +106,25 @@
 @ Frame of search, offsets from sp
         .equ SF_LIST, 0         @ Start of our move list
         .equ SF_SAVE, 4         @ The position state (STATEW bytes)
-        .equ SF_LEGAL, 40       @ Legal moves tried so far
-        .equ SF_MV, 44          @ Move being tried
-        .equ SF_UNDO, 48        @ and its undo word
-        .equ SF_BEST, 52        @ Best move found (0 if none beat alpha)
-        .equ SF_OALPHA, 56      @ Alpha at the start (for the hash table)
-        .equ SF_EV, 60          @ Static evaluation
-        .equ SF_TTM, 64         @ Move from the hash table
-        .equ SF_MSC, 68         @ Ordering score of the move being tried
-        .equ SF_CF, 72          @ Flags for the reply: ply + 1, check
-        .equ SF_FUT, 76         @ 1 if quiet moves may be skipped
-        .equ SF_NEP, 80         @ En passant square saved by the null move
-        .equ SF_SC, 84          @ Score of the move
-        .equ SF_R, 88           @ Plies taken off by the reduction
-        .equ SF_PRE, 92         @ 1 if the hash move is in front, unscored
-        .equ SF_SCORED, 96      @ 1 once the moves have ordering scores
-        .equ SF_PREV, 100       @ The move that led here (U_PREV)
-        .equ SF_STAGE, 104      @ 0 all moves listed, 1 captures so far,
+        .equ SF_LEGAL, 76       @ Legal moves tried so far
+        .equ SF_MV, 80          @ Move being tried
+        .equ SF_UNDO, 84        @ and its undo word
+        .equ SF_BEST, 88        @ Best move found (0 if none beat alpha)
+        .equ SF_OALPHA, 92      @ Alpha at the start (for the hash table)
+        .equ SF_EV, 96          @ Static evaluation
+        .equ SF_TTM, 100         @ Move from the hash table
+        .equ SF_MSC, 104         @ Ordering score of the move being tried
+        .equ SF_CF, 108          @ Flags for the reply: ply + 1, check
+        .equ SF_FUT, 112         @ 1 if quiet moves may be skipped
+        .equ SF_NEP, 116         @ En passant square saved by the null move
+        .equ SF_SC, 120          @ Score of the move
+        .equ SF_R, 124           @ Plies taken off by the reduction
+        .equ SF_PRE, 128         @ 1 if the hash move is in front, unscored
+        .equ SF_SCORED, 132      @ 1 once the moves have ordering scores
+        .equ SF_PREV, 136       @ The move that led here (U_PREV)
+        .equ SF_STAGE, 140      @ 0 all moves listed, 1 captures so far,
                                 @ 2 the other moves added
-        .equ SF_SIZE, 112
+        .equ SF_SIZE, 148
         .equ MATEX, 29800       @ Scores beyond this are mates
         .equ QUIET, 19000       @ Ordering scores below this: quiet moves
         .equ SEECHK, 19600      @ Captures see must look at (score_list)
@@ -690,9 +691,9 @@ s_ret:
 @ ----------------------------------------------------------------------------
         .equ QF_LIST, 0
         .equ QF_SAVE, 4
-        .equ QF_MV, 40
-        .equ QF_UNDO, 44
-        .equ QF_SIZE, 48
+        .equ QF_MV, QF_SAVE + STATEW
+        .equ QF_UNDO, QF_MV + 4
+        .equ QF_SIZE, QF_UNDO + 4
 qsearch:
         push {r4-r8, r10, lr}
         sub sp, sp, #QF_SIZE
@@ -1836,6 +1837,12 @@ copy_state:
         stmia r1!, {r2, r3, r12}
         ldmia r0!, {r2, r3, r12}
         stmia r1!, {r2, r3, r12}
+        ldmia r0!, {r2, r3, r12}
+        stmia r1!, {r2, r3, r12}
+        ldmia r0!, {r2, r3, r12}
+        stmia r1!, {r2, r3, r12}
+        ldmia r0!, {r2, r3, r12}
+        stmia r1!, {r2, r3, r12}
         bx lr
 
 @ copy_words: r0 destination, r1 source, r2 bytes (a multiple of 4)
@@ -2719,6 +2726,12 @@ init_hash:
         str r0, [r11, #OCCW + 4]
         str r0, [r11, #OCCB]
         str r0, [r11, #OCCB + 4]
+        add r1, r11, #PAWNW
+        movs r2, #9             @ PAWNW .. ROOKB and the free word
+ih_z:
+        str r0, [r1], #4
+        subs r2, #1
+        bne ih_z
         movs r4, #0
 ih_l:
         tst r4, #0x88           @ Skip the padding half of each row
@@ -2761,7 +2774,8 @@ ih_s:
 @ ----------------------------------------------------------------------------
 @  psqz: r0 piece, r1 square (0x88), r2 = 0 it arrives, 1 it leaves
 @  Updates PSQS with the piece's psqt entry (negative for Black, and
-@  negated again when it leaves), the square's bit in OCCW or OCCB, and
+@  negated again when it leaves), the square's bit in OCCW or OCCB (and
+@  PAWNW / PAWNB or ROOKW / ROOKB for pawns and rooks), and
 @  the hash key with zx of piece * 128 + square. Changes r0-r3 and r12.
 @ ----------------------------------------------------------------------------
 psqz:
@@ -2781,6 +2795,20 @@ psqz:
         ldr lr, [r1, #OCCW]
         eor lr, lr, r3
         str lr, [r1, #OCCW]
+        and lr, r0, #7          @ Pawns and rooks: also in PAWNW / ROOKW
+        cmp lr, #1
+        beq pz_pawn
+        cmp lr, #4
+        bne pz_tab
+        ldr lr, [r1, #ROOKW]
+        eor lr, lr, r3
+        str lr, [r1, #ROOKW]
+        b pz_tab
+pz_pawn:
+        ldr lr, [r1, #PAWNW]
+        eor lr, lr, r3
+        str lr, [r1, #PAWNW]
+pz_tab:
         and r3, r0, #7          @ Table of this type: 64 words each
         sub r3, r3, #1
         tst r0, #8
@@ -2856,7 +2884,10 @@ side_key:
 @  time for a position (it comes from its hash key).
 @ ----------------------------------------------------------------------------
 eval:
-        ldr r0, [r11, #PSQS]
+        push {r4, lr}
+        bl pterms               @ r0 = pawn structure, rooks, bishop pair
+        ldr r1, [r11, #PSQS]
+        add r0, r0, r1
         sxth r1, r0             @ r1 = eg
         sub r0, r0, r1
         asr r0, r0, #16         @ r0 = mg
@@ -2867,16 +2898,6 @@ eval:
         cmp r3, #24
         it gt
         movgt r3, #24
-        ubfx r12, r2, #16, #8   @ White's bishops
-        cmp r12, #2
-        itt ge
-        addge r0, r0, #40
-        addge r1, r1, #65
-        lsr r12, r2, #24        @ Black's
-        cmp r12, #2
-        itt ge
-        subge r0, r0, #40
-        subge r1, r1, #65
         mul r0, r0, r3
         rsb r3, r3, #24
         mla r0, r1, r3, r0
@@ -2890,15 +2911,16 @@ eval:
         adds r0, #10
         ldr r1, [r11, #U_NOISE]
         cmp r1, #0
-        it eq
-        bxeq lr
+        beq ev_done
         ldr r2, [r11, #HASH1]
         ubfx r2, r2, #8, #8
         subs r2, #128
         mul r2, r2, r1
         add r0, r0, r2, asr #7
-        bx lr
+ev_done:
+        pop {r4, pc}
         .ltorg
+
 
 @ ----------------------------------------------------------------------------
 @  mstat: r0 move just made, r1 its undo word, r2 nonzero if the side
