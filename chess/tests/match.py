@@ -4,7 +4,8 @@
 #
 #   python3 tests/match.py OLD_BUILD_DIR [games] [first]
 #
-# OLD_BUILD_DIR holds chess.bin and chess.o of the other engine. The clock
+# OLD_BUILD_DIR holds chess.bin and chess.o of the other engine, and its
+# src/head.s as head.s if its work area layout differs. The clock
 # the engines see is driven by the instructions they execute (80 million a
 # second, a calculator at full speed, scaled by SCALE): both stop starting
 # new iterations after 8 s and stop searching at 30 s of that clock, and
@@ -36,9 +37,18 @@ def symbols_of(o):
             for l in out.splitlines() if len(l.split()) == 3}
 
 
+def offsets_of(head):
+    """Work area offsets from a head.s (an older build's layout)"""
+    import re
+    return {m.group(1): int(m.group(2)) for m in re.finditer(
+        r'^\s*\.equ\s+(\w+),\s*(\d+)\b', open(head).read(), re.M)}
+
+
 class Player:
-    def __init__(self, name, code=None, sym=None):
+    def __init__(self, name, code=None, sym=None, head=None):
         self.name = name
+        self.off = offsets_of(head) if head else dict(OFF)
+        self.use()
         self.e = Engine(code, sym)
         self.new = 'think_core' in self.e.sym
         self.e.bpi = 2.75
@@ -49,7 +59,13 @@ class Player:
             g.clock = 1000 + int(e.bytes / per_ms)
         self.e.hook(UC_HOOK_BLOCK, clock)
 
+    def use(self):
+        """Make OFF (shared by bench's Engine) this player's layout"""
+        OFF.clear()
+        OFF.update(self.off)
+
     def move(self, board):
+        self.use()
         e = self.e
         e.set_position(board.fen())
         e.bytes = 0
@@ -113,7 +129,8 @@ def main():
     old_code = open(os.path.join(old_dir, 'chess.bin'), 'rb').read()
     old_sym = symbols_of(os.path.join(old_dir, 'chess.o'))
     new = Player('new')
-    old = Player('old', old_code, old_sym)
+    head = os.path.join(old_dir, 'head.s')   # its layout, if it differs
+    old = Player('old', old_code, old_sym, head if os.path.exists(head) else None)
     score = 0.0
     for i in range(first, first + games):
         fen = OPENINGS[(i // 2) % len(OPENINGS)]
