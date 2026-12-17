@@ -2851,7 +2851,7 @@ side_key:
 @  PSQS holds the middle game (mg) and end game (eg) scores of the board
 @  for White. The phase (24 with all pieces, 0 with kings and pawns only)
 @  blends them: (mg * phase + eg * (24 - phase)) / 24, the division done
-@  as * 2731 / 65536. Plus a bishop pair bonus and 10 for having the
+@  as * 2731 / 65536. Plus a bishop pair bonus (40, 65) and 10 for having the
 @  move. Low levels add noise: up to U_NOISE either way, the same every
 @  time for a position (it comes from its hash key).
 @ ----------------------------------------------------------------------------
@@ -2870,13 +2870,13 @@ eval:
         ubfx r12, r2, #16, #8   @ White's bishops
         cmp r12, #2
         itt ge
-        addge r0, r0, #30
-        addge r1, r1, #50
+        addge r0, r0, #40
+        addge r1, r1, #65
         lsr r12, r2, #24        @ Black's
         cmp r12, #2
         itt ge
-        subge r0, r0, #30
-        subge r1, r1, #50
+        subge r0, r0, #40
+        subge r1, r1, #65
         mul r0, r0, r3
         rsb r3, r3, #24
         mla r0, r1, r3, r0
