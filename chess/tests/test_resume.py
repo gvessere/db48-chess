@@ -59,6 +59,7 @@ print('3 finished game: asked first, then resumed; undo works')
 # 4. Quit: ChessGames holds every game once, ChessGame the one being played
 g.run([K['EXIT'], K['EXIT'], K['EXIT']])
 assert not g.rerrors and g.rpl == [], (g.rerrors, g.rpl)
+assert g.redraws == 1, g.redraws        # 0 FREEZE: DB48x redraws its screen
 recs = g.rvars['ChessGames']
 print('4 ChessGames:', [(r[0], r[1], r[2], r[3], len(r[4]) // 2) for r in recs])
 assert [(r[1], r[2]) for r in recs] == [('Chess level 3', 'Gery'), ('Seva', 'Sao')]

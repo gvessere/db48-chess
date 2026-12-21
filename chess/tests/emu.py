@@ -33,8 +33,104 @@ def symbols():
     out = subprocess.check_output(['arm-none-eabi-nm', BASE + '.o']).decode()
     return {l.split()[2]: int(l.split()[0], 16) for l in out.splitlines() if len(l.split()) == 3}
 
-API = ['Version','Depth','PushInteger','PopInteger','PushUnsigned','PushReal','PopReal','PushFloat','PopFloat','PushText','PopText','Evaluate','Error','Interrupted']
+API = ['Version','Depth','PushInteger','PopInteger','PushUnsigned','PushReal','PopReal','PushFloat','PopFloat','PushText','PopText','Evaluate','Error','Interrupted',
+       'ReadFile','WriteFile','Assemble','SelectFile','SelectNewFile','ReadFileAt','NewData','DataBytes','ResizeData']
+API_VERSION = 5
 TABLE, ASTUB = 0x30001000, 0x30000000
+DATA_HEAP, DATA_SIZE = 0x31000000, 0x1000000   # Bytes of data objects
+
+
+class Data:
+    """A data object: its bytes live in the emulated memory, at addr."""
+    def __init__(self, addr, length, game=None):
+        self.addr, self.length, self.game = addr, length, game
+
+    def __repr__(self):
+        return f'Data({self.length} bytes)'
+
+
+# ChessData, the one variable Chess keeps (see save.s), and the three
+# variables older versions kept, which the tests still use to describe a
+# state: ChessGame (the game text), ChessPlayers (a list of names) and
+# ChessGames (a list of records, each [date, white, black, result, moves])
+LEGACY = ('ChessGame', 'ChessPlayers', 'ChessGames')
+
+
+def encode_chessdata(game=None, players=(), records=()):
+    g = (game or '').encode()
+    b = b'CHD1' + struct.pack('<H', len(g)) + g + bytes([len(players)])
+    for p in players:
+        b += bytes([len(p.encode())]) + p.encode()
+    for r in records:
+        body = b''.join(bytes([len(f.encode())]) + f.encode() for f in r[:4])
+        body += struct.pack('<H', len(r[4].encode())) + r[4].encode()
+        b += struct.pack('<H', len(body)) + body
+    return b
+
+
+def decode_chessdata(b):
+    """-> (game text or None, players, records)"""
+    assert b[:4] == b'CHD1', b[:8]
+    n = struct.unpack('<H', b[4:6])[0]
+    game = b[6:6 + n].decode() if n else None
+    i = 6 + n
+    players = []
+    for _ in range(b[i]):
+        l = b[i + 1]; players.append(b[i + 2:i + 2 + l].decode()); i += 1 + l
+    i += 1
+    records = []
+    while i < len(b):
+        n = struct.unpack('<H', b[i:i + 2])[0]
+        body, i = b[i + 2:i + 2 + n], i + 2 + n
+        assert len(body) == n, 'record past the end'
+        r, k = [], 0
+        for _ in range(4):
+            l = body[k]; r.append(body[k + 1:k + 1 + l].decode()); k += 1 + l
+        l = struct.unpack('<H', body[k:k + 2])[0]
+        r.append(body[k + 2:k + 2 + l].decode())
+        assert k + 2 + l == n, 'bad record'
+        records.append(r)
+    return game, players, records
+
+
+class RVars(dict):
+    """The RPL variables. ChessGame, ChessPlayers and ChessGames read as
+    their part of ChessData"""
+    def __init__(self, game, d):
+        # Data objects of another run (rvars=g.rvars) are copied into
+        # this one's memory
+        d = {k: (game.new_data(v.game.data(v)) if isinstance(v, Data)
+                 and v.game is not game else v)
+             for k, v in dict.items(d)}
+        super().__init__(d)
+        self.game = game
+        if any(dict.__contains__(self, k) for k in LEGACY):
+            data = encode_chessdata(self.pop('ChessGame', None),
+                                    self.pop('ChessPlayers', []),
+                                    self.pop('ChessGames', []))
+            dict.__setitem__(self, 'ChessData', game.new_data(data))
+
+    def parts(self):
+        d = dict.get(self, 'ChessData')
+        if not isinstance(d, Data):
+            return None, [], []
+        return decode_chessdata(self.game.data(d))
+
+    def __getitem__(self, k):
+        if k in LEGACY:
+            v = self.parts()[LEGACY.index(k)]
+            if not v:
+                raise KeyError(k)
+            return v
+        return dict.__getitem__(self, k)
+
+    def __contains__(self, k):
+        if k in LEGACY:
+            return bool(self.parts()[LEGACY.index(k)])
+        return dict.__contains__(self, k)
+
+    def get(self, k, default=None):
+        return self[k] if k in self else default
 
 class RplError(Exception):
     pass
@@ -69,18 +165,19 @@ class Game:
         for i in range(len(API)):
             mu.mem_write(ASTUB + 4*i, b'\x70\x47\x00\xbf')
             mu.mem_write(TABLE + 4*i, struct.pack('<I', (ASTUB + 4*i) | 1))
+        mu.mem_write(TABLE, struct.pack('<I', API_VERSION))
+        mu.mem_map(DATA_HEAP, DATA_SIZE)
+        self.heap = DATA_HEAP
+        self.error = None
         mu.hook_add(UC_HOOK_CODE, self.api, begin=ASTUB, end=ASTUB + 4*len(API) - 1)
         self.rpl = []
-        self.rvars = {} if rvars is None else rvars
+        self.rvars = RVars(self, {} if rvars is None else rvars)
         self.rlog = []
         self.rerrors = []
         self.now = (2026, 12, 4, 13, 56)
         self.free = 70000       # what FreeMemory answers
-        self.gap = 37           # garbage between the code and new objects
-        self.scratch = []       # scratch texts pushed (address, size)
-        # Something recognisable at the start of the flash, as on the
-        # calculator (with_scratch finds its text by these bytes)
-        mu.mem_write(0x08000000, bytes((i * 37 + 11) & 255 for i in range(256)))
+        self.scratch = []       # scratch areas pushed (data objects)
+        self.redraws = 0        # 0 FREEZE evaluated
 
     def api(self, mu, addr, size, ud):
         name = API[(addr - ASTUB) // 4]
@@ -91,27 +188,36 @@ class Game:
         if name == 'Depth':
             res = len(self.rpl)
         elif name == 'PushText':
-            if r1 > 4096:
-                # A scratch area (with_scratch): a real object in memory,
-                # after the code and some garbage, as on the calculator
-                assert r1 + 4 <= self.free, (r1, self.free)
-                addr = CODE + len(self.code) + 8 + self.gap
-                mu.mem_write(addr - 4, b'\x02\xaa\xbb\xcc')
-                mu.mem_write(addr, bytes(mu.mem_read(r0, r1)))
-                self.rpl.append(('bigtext', addr, r1))
-                self.scratch.append((addr, r1))
-            else:
-                self.rpl.append(bytes(mu.mem_read(r0, r1)).decode())
+            self.rpl.append(bytes(mu.mem_read(r0, r1)).decode())
         elif name == 'PopText':
             v = self.rpl.pop()
             cap = struct.unpack('<I', mu.mem_read(r1, 4))[0]
-            if isinstance(v, tuple):
-                assert v[0] == 'bigtext' and cap == 0, v
-                mu.mem_write(r1, struct.pack('<I', v[2]))
+            assert isinstance(v, str), v
+            b = v.encode()
+            mu.mem_write(r0, b[:cap]); mu.mem_write(r1, struct.pack('<I', len(b)))
+        elif name == 'NewData':
+            if r0 > 4096:       # A scratch area (with_scratch)
+                assert r0 + 4 <= self.free, (r0, self.free)
+            obj = self.new_data(bytes(r0))
+            if r0 > 4096:
+                self.scratch.append(obj)
+            self.rpl.append(obj)
+        elif name == 'DataBytes':
+            obj = self.rpl[-r0] if 0 < r0 <= len(self.rpl) else None
+            if isinstance(obj, Data):
+                mu.mem_write(r1, struct.pack('<I', obj.addr))
+                mu.mem_write(mu.reg_read(UC_ARM_REG_R2), struct.pack('<I', obj.length))
             else:
-                assert isinstance(v, str)
-                b = v.encode()
-                mu.mem_write(r0, b[:cap]); mu.mem_write(r1, struct.pack('<I', len(b)))
+                res = 1
+        elif name == 'ResizeData':
+            obj = self.rpl[-r0] if 0 < r0 <= len(self.rpl) else None
+            if isinstance(obj, Data):
+                b = (self.data(obj) + bytes(r1))[:r1]
+                self.rpl[-r0] = self.new_data(b)
+            else:
+                res = 1
+        elif name == 'Error':
+            self.error = bytes(mu.mem_read(r0, 200)).split(b'\0')[0].decode()
         elif name == 'PopInteger':
             v = self.rpl.pop(); assert isinstance(v, int), v
             mu.mem_write(r0, struct.pack('<i', v))
@@ -121,7 +227,7 @@ class Game:
             src = bytes(mu.mem_read(r0, r1)).decode()
             self.rlog.append((src, where))
             try:
-                self.rpl_eval(src.split())
+                self.rpl_eval(src.replace('Data ""', 'Data""').split())
             except RplError as e:
                 self.rerrors.append((src, str(e)))
                 res = 1
@@ -263,11 +369,29 @@ class Game:
         elif t == 'ROLL':
             n = st.pop(); assert isinstance(n, int) and 1 <= n <= len(st)
             st.append(st.pop(-n))
+        elif t == 'FREEZE':     # 0 FREEZE: DB48x redraws its screen
+            assert st.pop() == 0
+            self.redraws += 1
+        elif t == 'Data""':
+            st.append(self.new_data(b''))
         elif t == 'FreeMemory':
             st.append(self.free)
         elif t == 'Size':
             x = st.pop(); assert isinstance(x, (list, str)); st.append(len(x))
         else: raise RplError('rpl: unknown ' + t)
+
+    def new_data(self, contents):
+        """A data object holding the given bytes, in the emulated memory.
+        The heap only grows: an address is never given twice."""
+        obj = Data(self.heap, len(contents), self)
+        assert self.heap + len(contents) <= DATA_HEAP + DATA_SIZE, 'data heap full'
+        self.mu.mem_write(self.heap, bytes(contents))
+        self.heap += (len(contents) + 8 + 7) & ~7
+        return obj
+
+    def data(self, obj):
+        """The bytes of a data object."""
+        return bytes(self.mu.mem_read(obj.addr, obj.length))
 
     def snap(self):
         self.frames.append(self.image())

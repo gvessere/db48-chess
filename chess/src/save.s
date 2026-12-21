@@ -1,92 +1,228 @@
 @ ============================================================================
-@  The variables: ChessGame (an unfinished game) and ChessGames (records)
+@  ChessData: the saved game, the players and the records, in one object
 @ ============================================================================
-@  ChessGame is a text: CHESS3, your side (w, b, or 2 for two players),
+@  Everything Chess keeps between runs is one data object, in the RPL
+@  variable ChessData. Its bytes, numbers being little-endian:
+@    "CHD1"         4 bytes that say what it is
+@    game           2-byte length, then the unfinished game as a text (0
+@                   bytes if there is none), see below
+@    players        1-byte count, then each name: 1-byte length and the
+@                   characters, most recently chosen first (players.s)
+@    records        every game played, oldest first, up to the end: each
+@                   a 2-byte length of what follows, then the date and
+@                   time, White, Black and the result (each a 1-byte
+@                   length and the characters), and the moves (a 2-byte
+@                   length and two characters per ply, see history.s)
+@  The game is a text: CHESS3, your side (w, b, or 2 for two players),
 @  the level, the board flip (0 or 1), the date and time the game started
 @  (YYYY-MM-DD HH:MM, 16 characters), the White player's name and a |,
 @  the Black player's name and a |, then every move as two characters:
 @  '0' plus the square number (a8 is 0, h1 is 63) for where it starts and
-@  ends. Older saves are read too: CHESS2 (no date and names, the moves
+@  ends. Older games are read too: CHESS2 (no date and names, the moves
 @  right after the flip) and the first format (the start position, then
 @  four characters like e2e4 per move).
-@  ChessGames gets one record per game, see history.s.
-@  Reading a variable only creates temporaries, so it is done at the start.
-@  Storing one moves this code, so quit does it last, as a jump to Evaluate.
-@  Texts are built in SAVEBUF in parts of up to CWMAX bytes, pushed on the
-@  RPL stack and joined with +, which also only creates temporaries.
 @
 @  Example: a game where White played e2-e4 and Black e7-e5, level 2,
-@  board not turned, Gery as White against the machine, is saved as
+@  board not turned, Gery as White against the machine, is kept as
 @      CHESS3w202026-12-04 13:56Gery|Chess level 2|dT<L
 @  because e2 is square 52, written as character '0' + 52 = d, e4 is 36
 @  (T), e7 is 12 (<) and e5 is 28 (L).
 @  Each square is one character from '0' (a8) to 'o' (h1), so a whole
 @  600-ply game takes about 1.2 KB.
 @
+@  Reading: at the start, ChessData is recalled (RCL pushes the variable's
+@  own object, nothing is copied) and DataBytes gives the address of its
+@  bytes. That address stays good for the whole run: only STO and PURGE
+@  move variables, and the program does neither before its very end. So
+@  the players and the game are read from there, and the records are
+@  read in place whenever the game list needs them.
+@  Games played in this run are records too, kept in a data object of
+@  their own on the RPL stack (the new records, history.s), which is never
+@  stored. Quitting builds the new ChessData from the game, the players,
+@  the stored records and the new ones, and stores it as its last action
+@  (main_quit, in head.s).
+@  Older variables (ChessGame, ChessPlayers, ChessGames) are not read.
+@
 @  Talking to DB48x: the rpl pseudo-instruction calls a service of the
 @  native API table (r9). The ones used here:
-@    Depth            -> r0 = number of objects on the RPL stack
 @    Evaluate         r0 = RPL source text, r1 = its length: run it,
 @                     -> r0 = 0 if it worked
-@    PushText         r0 = bytes, r1 = length: push a text object
-@    PopText          r0 = buffer, r1 = address of its size (updated with
-@                     the length read): pop a text object into the buffer
-@    PushInteger      r0 = value: push an integer
-@    PopInteger       r0 = address of a word: pop an integer into it
-@  All of them may create objects in RPL memory, which is fine (see the
-@  notes in head.s): only STO and PURGE are kept for the very end.
+@    NewData          r0 = length: push a data object of zero bytes
+@    DataBytes        r0 = stack level (1 is the top), r1, r2 = where to
+@                     write the address and the length of its bytes
+@    ResizeData       r0 = stack level, r1 = new length: the data object
+@                     there gets that length, keeping its bytes
+@  An address from DataBytes is good until the next call that makes an
+@  object (NewData, ResizeData, Evaluate...).
 @ ============================================================================
 
 @ ----------------------------------------------------------------------------
-@  load_game: read ChessGame, if there is one, and replay its moves
-@  Evaluates IFERR 'ChessGame' RCL THEN DROP END: if the variable exists
-@  its text ends up on the stack, if not the stack is left as it was
-@  (that is how we tell, by comparing the depth). parse_saved does the
-@  rest. Sets U_SAVED if a game is in progress.
-@    r4 depth before
+@  load_data: read ChessData, then push the data object of the new
+@  records (empty) -> r0 = 0, or 1 if there was not even memory for that
+@  Evaluates IFERR 'ChessData' RCL THEN DROP Data "" END, which leaves
+@  ChessData, or an empty data object if there is no such variable. If it
+@  is not a data object, or not one written by Chess, it is ignored.
+@    r6 bytes    r7 length
 @ ----------------------------------------------------------------------------
-load_game:                      @ Load ChessGame if there is one
+load_data:
+        push {r4-r8, lr}
+        movs r0, #0
+        str r0, [r11, #U_NPLAY]
+        str r0, [r11, #U_PDIRTY]
+        str r0, [r11, #U_GLEN]
+        str r0, [r11, #U_DSLEN]
+        str r0, [r11, #U_HSTORED]
+        str r0, [r11, #U_LOGN]
+        ldr r0, =SRC_DATA
+        ldr r1, [r11, #U_BASE]
+        add r0, r1
+        movs r1, #SRC_DATA_END - SRC_DATA
+        rpl Evaluate
+        cmp r0, #0
+        bne ld_new              @ (nothing was pushed)
+        movs r0, #1             @ Its bytes
+        add r1, r11, #U_BUF
+        add r2, r11, #U_BUF + 4
+        rpl DataBytes
+        mov r4, r0
+        ldr r6, [r11, #U_BUF]
+        ldr r7, [r11, #U_BUF + 4]
+        bl eval_drop            @ (the address stays good, see above)
+        cmp r4, #0
+        bne ld_new              @ Not a data object
+        bl parse_data
+ld_new:
+        bl players_default      @ The players chosen to begin with
+        movs r0, #0             @ The new records: none yet
+        rpl NewData
+        pop {r4-r8, pc}
+
+@ parse_data: r6 = bytes, r7 = length of a ChessData: keep where the
+@ game is (U_GPTR, U_GLEN), copy the players, find the records (U_DPTR,
+@ U_DSLEN, U_HSTORED). A record that does not fit is the end of them.
+@    r4 read position    r5 count    r8 end
+parse_data:
+        push {r4-r8, lr}
+        add r8, r6, r7          @ r8 = end
+        cmp r7, #7              @ "CHD1", game length, player count
+        blt pdt_done
+        ldr r1, =STR_DMAGIC
+        ldr r0, [r11, #U_BASE]
+        add r1, r0
+        movs r2, #0
+pdt_magic:
+        ldrb r0, [r6, r2]
+        ldrb r3, [r1, r2]
+        cmp r0, r3
+        bne pdt_done            @ Not written by Chess
+        adds r2, #1
+        cmp r2, #4
+        blt pdt_magic
+        add r0, r6, #4          @ The game
+        bl rd16
+        add r4, r6, #6
+        add r1, r4, r0
+        cmp r1, r8
+        bhi pdt_done
+        movw r2, #LOADCAP       @ (one too long for us is left out)
+        cmp r0, r2
+        itt ls
+        strls r4, [r11, #U_GPTR]
+        strls r0, [r11, #U_GLEN]
+        mov r4, r1
+        cmp r4, r8              @ The players
+        bhs pdt_done
+        ldrb r5, [r4], #1       @ r5 = how many
+        movs r7, #0             @ r7 = player number
+pdt_player:
+        cmp r7, r5
+        bge pdt_records
+        cmp r4, r8
+        bhs pdt_done
+        ldrb r2, [r4], #1       @ Length
+        add r1, r4, r2
+        cmp r1, r8
+        bhi pdt_done
+        cmp r7, #PLAYMAX
+        bge pdt_pnext           @ (more than we keep: left out)
+        add r1, r11, #PLAYERS   @ PLAYERS + 16 * number
+        add r1, r1, r7, lsl #4
+        mov r0, r4
+        cmp r2, #15             @ Up to 15 characters, then a zero
+        it gt
+        movgt r2, #15
+        movs r3, #0
+        strb r3, [r1, r2]
+        bl copy_bytes_r1
+        adds r0, r7, #1
+        str r0, [r11, #U_NPLAY]
+pdt_pnext:
+        sub r4, r4, #1          @ Skip the name
+        ldrb r2, [r4], #1
+        add r4, r4, r2
+        adds r7, #1
+        b pdt_player
+pdt_records:
+        str r4, [r11, #U_DPTR]  @ The records, as far as they fit
+        movs r5, #0
+        mov r6, r4
+pdt_rec:
+        adds r0, r4, #2
+        cmp r0, r8
+        bhi pdt_rend
+        mov r0, r4
+        bl rd16
+        add r0, r0, r4
+        adds r0, #2             @ Next record
+        cmp r0, r8
+        bhi pdt_rend
+        mov r4, r0
+        adds r5, #1
+        b pdt_rec
+pdt_rend:
+        str r5, [r11, #U_HSTORED]
+        sub r0, r4, r6
+        str r0, [r11, #U_DSLEN]
+pdt_done:
+        pop {r4-r8, pc}
+
+@ ----------------------------------------------------------------------------
+@  load_game: the game left unfinished in ChessData, if there is one:
+@  copied to LOADBUF and replayed. Sets U_SAVED if a game is in progress.
+@ ----------------------------------------------------------------------------
+load_game:
         push {r4, lr}
         movs r0, #0
         str r0, [r11, #U_SAVED]
-        rpl Depth
-        mov r4, r0              @ r4 = stack depth before
-        ldr r0, =SRC_LOAD
-        ldr r1, [r11, #U_BASE]
-        add r0, r1
-        movs r1, #SRC_LOAD_END - SRC_LOAD
-        rpl Evaluate
-        cmp r0, #0
-        bne lg_done             @ Some error: no game
-        rpl Depth               @ Nothing new on the stack: no game
-        cmp r0, r4
-        ble lg_done
-        bl parse_saved
+        ldr r4, [r11, #U_GLEN]
+        cmp r4, #0
+        beq lg_done
+        add r0, r11, #LOADBUF
+        ldr r1, [r11, #U_GPTR]
+        mov r2, r4
+        bl copy_bytes
+        mov r0, r4
+        bl parse_text
 lg_done:
         pop {r4, pc}
 
 @ ----------------------------------------------------------------------------
-@  parse_saved: pop a ChessGame text from the RPL stack and load it:
-@  side, level, flip, date, names and every move, each checked with
-@  find_legal (a damaged text just stops at the first bad move). Also used
-@  to get the game in progress back after a replay.
-@  The text is read into LOADBUF, which ends where the work area's names
-@  start. The moves must end up as halfwords in HIST, which starts 64
-@  bytes into LOADBUF: in the CHESS2 and CHESS3 formats the moves are
-@  first moved up so that they start exactly at HIST, then converted in
-@  place (each pair of characters becomes a halfword at the same place,
-@  load_pairs). In the first format a move takes 4 characters, so the
-@  text is always ahead of the halfwords written and is read where it is.
+@  parse_text: r0 = length of a game text at LOADBUF: load it: side,
+@  level, flip, date, names and every move, each checked with find_legal
+@  (a damaged text just stops at the first bad move). Also used to get
+@  the game in progress back after a replay.
+@  LOADBUF ends where the work area's names start. The moves must end up
+@  as halfwords in HIST, which starts 64 bytes into LOADBUF: in the
+@  CHESS2 and CHESS3 formats the moves are first moved up so that they
+@  start exactly at HIST, then converted in place (each pair of
+@  characters becomes a halfword at the same place, load_pairs). In the
+@  first format a move takes 4 characters, so the text is always ahead
+@  of the halfwords written and is read where it is.
 @    r5 text length    r6 text    r7 read position    r8 from square
 @ ----------------------------------------------------------------------------
-parse_saved:
+parse_text:
         push {r4-r8, lr}
-        add r0, r11, #LOADBUF
-        movw r1, #LOADCAP
-        bl pop_into
-        cmp r0, #0
-        bne psv_done             @ Not a text
-        ldr r5, [r11, #U_TLEN]  @ r5 = length
+        mov r5, r0              @ r5 = length
         movw r0, #LOADCAP
         cmp r5, r0
         bgt psv_done             @ Too long for us
@@ -418,116 +554,18 @@ uf_set:
         .ltorg
 
 @ ----------------------------------------------------------------------------
-@  Building a text on the RPL stack
-@ ----------------------------------------------------------------------------
-@  A text can be longer than any buffer we have (a long game log), so
-@  it is built in pieces: characters go into SAVEBUF, and every CWMAX
-@  bytes the piece is pushed with PushText. From the second piece on,
-@  the new piece is joined to the previous one with + (Evaluate), so at
-@  any time there is just one partial text on the stack. cw_end pushes
-@  the last piece and leaves the whole text on the stack.
-@  U_CWPOS = bytes in SAVEBUF, U_CWN = pieces pushed so far.
-@  Only used when no search is running (SAVEBUF shares MOVES).
-
-@ cw_begin: start a new text
-cw_begin:
-        movs r0, #0
-        str r0, [r11, #U_CWPOS]
-        str r0, [r11, #U_CWN]
-        bx lr
-
-@ cw_char: r0 = character to add (pushes the piece when full)
-cw_char:                        @ r0 = character to add
-        push {r4, lr}
-        ldr r1, [r11, #U_CWPOS]
-        add r2, r11, #SAVEBUF
-        strb r0, [r2, r1]
-        adds r1, #1
-        str r1, [r11, #U_CWPOS]
-        cmp r1, #CWMAX
-        blt cwc_done
-        bl cw_flush
-cwc_done:
-        pop {r4, pc}
-
-@ cw_text: r0 = address of a zero-terminated text to add
-cw_text:                        @ r0 = address of a text ending with 0
-        push {r4, lr}
-        mov r4, r0
-cwt_loop:
-        ldrb r0, [r4], #1
-        cmp r0, #0
-        beq cwt_done
-        bl cw_char
-        b cwt_loop
-cwt_done:
-        pop {r4, pc}
-
-@ cw_label: like cw_text, for a text in the program (label offset)
-cw_label:                       @ r0 = label of a text ending with 0
-        ldr r1, [r11, #U_BASE]
-        add r0, r1
-        b cw_text
-
-@ cw_flush: push the piece in SAVEBUF (if any) and join it on
-cw_flush:                       @ Push what is in SAVEBUF, and join it to
-        push {r4, lr}           @ the part pushed before
-        ldr r1, [r11, #U_CWPOS] @ r1 = length
-        cmp r1, #0
-        beq cwf_done            @ Nothing to push
-        add r0, r11, #SAVEBUF
-        rpl PushText
-        ldr r0, [r11, #U_CWN]
-        cmp r0, #0
-        beq cwf_first           @ First piece: nothing to join to
-        bl eval_plus
-cwf_first:
-        ldr r0, [r11, #U_CWN]
-        adds r0, #1
-        str r0, [r11, #U_CWN]
-        movs r0, #0             @ SAVEBUF is empty again
-        str r0, [r11, #U_CWPOS]
-cwf_done:
-        pop {r4, pc}
-
-@ cw_end: finish the text: it is then on the RPL stack (an empty text
-@ if nothing was written) -> r0 = 0
-cw_end:                         @ The text is now on the RPL stack
-        push {r4, lr}
-        bl cw_flush
-        ldr r0, [r11, #U_CWN]
-        cmp r0, #0
-        bne cwe_done
-        add r0, r11, #SAVEBUF   @ Nothing written: an empty text
-        movs r1, #0
-        rpl PushText
-cwe_done:
-        movs r0, #0
-        pop {r4, pc}
-
-@ eval_plus: evaluate + : joins the two texts on top of the RPL stack
-eval_plus:                      @ Join the two texts on the stack
-        push {r4, lr}
-        ldr r0, =SRC_PLUS
-        ldr r1, [r11, #U_BASE]
-        add r0, r1
-        movs r1, #1             @ One character
-        rpl Evaluate
-        pop {r4, pc}
-        .ltorg
-
-@ ----------------------------------------------------------------------------
-@  ChessGame text and game records
+@  Writing ChessData
 @ ----------------------------------------------------------------------------
 
-@ build_save: push the ChessGame text for the current game -> r0 = 0
-@ (format at the top of this file). main_quit then stores it.
-@    r4 plies    r5 ply    r6 move
-build_save:                     @ Push the ChessGame text -> r0 = 0
+@ put_game: r0 = where to write: the game text of the current game
+@ (format at the top of this file) -> r0 = end. At most 1257 bytes, and
+@ a zero after them.
+@    r4 write position    r5 ply    r6 move
+put_game:
         push {r4-r6, lr}
-        bl cw_begin
-        ldr r0, =STR_SAVEHDR    @ CHESS3
-        bl cw_label
+        ldr r1, =STR_SAVEHDR    @ CHESS3
+        bl put_str
+        mov r4, r0
         ldr r1, [r11, #U_HUMAN] @ Side: w, b or 2
         movs r0, #119           @ w
         cmp r1, #8
@@ -536,148 +574,166 @@ build_save:                     @ Push the ChessGame text -> r0 = 0
         cmp r1, #16
         it eq
         moveq r0, #50           @ 2
-        bl cw_char
+        strb r0, [r4], #1
         ldr r0, [r11, #U_LEVEL] @ Level digit (':' for 10)
         adds r0, #48
-        bl cw_char
+        strb r0, [r4], #1
         ldr r0, [r11, #U_FLIP]  @ Flip digit
         adds r0, #48
-        bl cw_char
-        add r0, r11, #U_GDATE   @ Date and time
-        bl cw_text
-        add r0, r11, #W_NAME    @ Names, each followed by |
-        bl cw_text
-        movs r0, #124
-        bl cw_char
-        add r0, r11, #B_NAME
-        bl cw_text
-        movs r0, #124
-        bl cw_char
-        bl cw_moves             @ The moves
-        bl cw_end
+        strb r0, [r4], #1
+        mov r0, r4              @ Date and time
+        add r1, r11, #U_GDATE
+        bl put_cstr
+        add r1, r11, #W_NAME    @ Names, each followed by |
+        bl put_cstr
+        movs r1, #124
+        strb r1, [r0], #1
+        add r1, r11, #B_NAME
+        bl put_cstr
+        movs r1, #124
+        strb r1, [r0], #1
+        bl put_moves            @ The moves
         pop {r4-r6, pc}
 
-@ cw_moves: add every move of the history, two characters each
-cw_moves:
+@ put_moves: r0 = where to write: every move of the history, two
+@ characters each -> r0 = end
+@    r4 write position    r5 ply    r6 move
+put_moves:
         push {r4-r6, lr}
-        ldr r4, [r11, #U_NHIST]
+        mov r4, r0
         movs r5, #0
-cwm_loop:
-        cmp r5, r4
-        bge cwm_done
+pmv_loop:
+        ldr r0, [r11, #U_NHIST]
+        cmp r5, r0
+        bge pmv_done
         add r0, r11, #HIST
         ldrh r6, [r0, r5, lsl #1]
         and r0, r6, #0x7F       @ From: '0' + square 0..63
         bl from88
         adds r0, #48
-        bl cw_char
+        strb r0, [r4], #1
         lsr r0, r6, #7          @ To
         bl from88
         adds r0, #48
-        bl cw_char
+        strb r0, [r4], #1
         adds r5, #1
-        b cwm_loop
-cwm_done:
+        b pmv_loop
+pmv_done:
+        mov r0, r4
+        pop {r4-r6, pc}
+
+@ put_field: r0 = where to write, r1 = a zero-terminated text: its length
+@ (one byte) and its characters -> r0 = end
+put_field:
+        push {r4, r5, lr}
+        mov r4, r0
+        mov r5, r1
+        mov r0, r1
+        bl cstrlen
+        strb r0, [r4], #1
+        mov r2, r0
+        mov r0, r4
+        mov r1, r5
+        bl copy_bytes
+        pop {r4, r5, pc}
+
+@ ----------------------------------------------------------------------------
+@  build_data: r0 = where to write: the bytes of the new ChessData, all
+@  but the new records -> r0 = end. Needs at most DATAMAX bytes plus the
+@  stored records.
+@    r4 start    r5 write position
+@ ----------------------------------------------------------------------------
+build_data:
+        push {r4-r6, lr}
+        mov r4, r0
+        ldr r1, =STR_DMAGIC     @ "CHD1"
+        bl put_str
+        adds r0, r4, #6         @ The game, if one is unfinished
+        ldr r1, [r11, #U_SAVED]
+        cmp r1, #0
+        it ne
+        blne put_game
+        mov r5, r0
+        subs r1, r5, r4         @ Its length
+        subs r1, #6
+        adds r0, r4, #4
+        bl wr16
+        mov r0, r5              @ The players
+        bl put_players
+        ldr r1, [r11, #U_DPTR]  @ The records stored before
+        ldr r2, [r11, #U_DSLEN]
+        bl copy_bytes
         pop {r4-r6, pc}
 
 @ ----------------------------------------------------------------------------
-@  log_game: record the current game (nothing for a game without moves)
-@  Pushes the five texts of the record (date and time, White, Black,
-@  result, moves), makes them a list with 5 ToList, and adds it to the
-@  list of records waiting on the stack: the first game of the run makes
-@  that list (1 ToList), the next ones are added to it (1 ToList +).
-@  main_quit adds the waiting list to ChessGames.
-@    r4 depth before
+@  Small helpers
 @ ----------------------------------------------------------------------------
-log_game:
-        push {r4, lr}
-        ldr r0, [r11, #U_NHIST]
-        cmp r0, #0              @ No moves: nothing to record
-        beq lgm_done
-        rpl Depth
-        mov r4, r0
-        add r0, r11, #U_GDATE   @ Date and time
-        bl push_cstr
-        add r0, r11, #W_NAME    @ Players
-        bl push_cstr
-        add r0, r11, #B_NAME
-        bl push_cstr
-        ldr r1, [r11, #U_STATUS] @ Result
-        ldr r0, =STR_UNFIN      @ Left unfinished: *
-        cmp r1, #2
-        blt lgm_res
-        ldr r0, =STR_DRAWN      @ 3 to 6 (stalemate, too long,
-                                @ repetition, fifty moves): a draw
-        bne lgm_res
-        ldrb r2, [r11, #SIDE]   @ Mate: the side to move lost
-        ldr r0, =STR_WWON
+
+@ rd16: r0 = address -> r0 = the 2-byte number there (little-endian,
+@ read a byte at a time since it may be anywhere)
+rd16:
+        ldrb r1, [r0]
+        ldrb r0, [r0, #1]
+        orr r0, r1, r0, lsl #8
+        bx lr
+
+@ wr16: r0 = address, r1 = number: write it there in 2 bytes
+wr16:
+        strb r1, [r0]
+        lsrs r1, r1, #8
+        strb r1, [r0, #1]
+        bx lr
+
+@ copy_bytes: r0 = destination, r1 = source, r2 = count: copy the bytes,
+@ the first one first -> r0 = end of the destination
+@ copy_bytes_r1 is the same with the source in r0 and the destination in
+@ r1 (and r0 = end of the source after it)
+copy_bytes_r1:
+        mov r3, r0
+        mov r0, r1
+        mov r1, r3
+copy_bytes:
         cmp r2, #0
-        it eq
-        ldreq r0, =STR_BWON
-lgm_res:
+        it le
+        bxle lr
+cb_loop:
+        ldrb r3, [r1], #1
+        strb r3, [r0], #1
+        subs r2, #1
+        bne cb_loop
+        bx lr
+
+@ eval_drop: evaluate DROP
+eval_drop:
+        push {r4, lr}
+        ldr r0, =SRC_DROP
         ldr r1, [r11, #U_BASE]
         add r0, r1
-        bl push_cstr
-        bl cw_begin             @ Moves
-        bl cw_moves
-        bl cw_end
-        rpl Depth               @ All five there?
-        sub r0, r0, r4
-        cmp r0, #5
-        bne lgm_done            @ (no memory: give up on this record)
-        ldr r0, =SRC_LOG1       @ The first record of this run,
-        movs r1, #SRC_LOG1_END - SRC_LOG1
-        ldr r2, [r11, #U_GLIST]
-        cmp r2, #0
-        beq lgm_eval
-        ldr r0, =SRC_LOGN       @ or one more
-        movs r1, #SRC_LOGN_END - SRC_LOGN
-lgm_eval:
-        ldr r2, [r11, #U_BASE]
-        add r0, r2
+        movs r1, #4
         rpl Evaluate
-        ldr r0, [r11, #U_LOGN]
-        adds r0, #1
-        str r0, [r11, #U_LOGN]
-        movs r0, #1             @ The list is on the stack now
-        str r0, [r11, #U_GLIST]
-lgm_done:
         pop {r4, pc}
         .ltorg
 
 @ RPL commands run by Evaluate. Each has an _END label so that the
 @ length is END - start (they are not zero-terminated).
-@ SRC_LOAD: recall ChessGame, or nothing if it does not exist
-SRC_LOAD:       .ascii "IFERR 'ChessGame' RCL THEN DROP END"
-SRC_LOAD_END:
-@ SRC_LOG1, SRC_LOGN: make a record of the five texts on the stack, and
-@ start the list of new records with it, or add it to that list
-SRC_LOG1:       .ascii "5 ToList 1 ToList"
-SRC_LOG1_END:
-SRC_LOGN:       .ascii "5 ToList 1 ToList +"
-SRC_LOGN_END:
-@ SRC_QUIT: the last thing the program does (see main_quit). The stack
-@ holds L (new records or 0), P (players or 0) and G (game text or 0).
-@ G: store it in ChessGame, or 0: purge ChessGame (if there is one).
-@ P: store it in ChessPlayers, or 0: nothing.
-@ L: add it to ChessGames (oldest first), or create it, or 0: nothing.
-@ If ChessGames exists, RCL SWAP + makes old + new. If not, the error
-@ puts the name back on the stack, DROP removes it and the new records
-@ are stored alone.
-SRC_QUIT:       .ascii "IF DUP 0 == THEN DROP IFERR 'ChessGame' PURGE THEN DROP END "
-                .ascii "ELSE 'ChessGame' STO END "
-                .ascii "IF DUP 0 == THEN DROP ELSE 'ChessPlayers' STO END "
-                .ascii "IF DUP 0 == THEN DROP ELSE "
-                .asciz "IFERR 'ChessGames' RCL SWAP + THEN DROP END 'ChessGames' STO END"
-@ SRC_QUITR: the same, but after a resume L holds every game and simply
-@ becomes ChessGames
-SRC_QUITR:      .ascii "IF DUP 0 == THEN DROP IFERR 'ChessGame' PURGE THEN DROP END "
-                .ascii "ELSE 'ChessGame' STO END "
-                .ascii "IF DUP 0 == THEN DROP ELSE 'ChessPlayers' STO END "
-                .asciz "IF DUP 0 == THEN DROP ELSE 'ChessGames' STO END"
-SRC_PLUS:       .ascii "+"
-@ Header of the ChessGame text
+@ SRC_DATA: recall ChessData, or an empty data object if there is none
+SRC_DATA:       .ascii "IFERR 'ChessData' RCL THEN DROP Data \"\" END"
+SRC_DATA_END:
+@ SRC_QUIT: the last thing the program does (see main_quit): the new
+@ ChessData (level 1) is stored, then the new records (level 2) dropped,
+@ and 0 FREEZE has DB48x redraw its whole screen (header, stack, menu),
+@ which the game drew over. SRC_QUITM: the same without memory for the
+@ new ChessData (nothing stored)
+SRC_QUIT:       .ascii "'ChessData' STO DROP 0 FREEZE"
+SRC_QUIT_END:
+SRC_QUITM:      .ascii "DROP 0 FREEZE"
+SRC_QUITM_END:
+SRC_DROP:       .ascii "DROP"
+@ Header of the game text, and the first bytes of ChessData
 STR_SAVEHDR:    .asciz "CHESS3"
+STR_DMAGIC:     .asciz "CHD1"
+@ The message when DB48x is too old
+STR_OLDAPI:     .asciz "Chess needs a DB48X with native API 5 (data objects)"
 @ Title screen lines when a game is waiting
 STR_CONTINUE:   .asciz "ENTER  continue"
 STR_NEWGAME:    .asciz "F1  new game"

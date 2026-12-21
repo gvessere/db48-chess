@@ -1,118 +1,127 @@
 
 @ ============================================================================
-@  Past games: the list and the replay
+@  Past games: the records, the list and the replay
 @ ============================================================================
-@  Every game played is recorded in the RPL variable ChessGames, a list
-@  with one entry per game, oldest first. Each entry is a list of five
-@  texts:  { date-and-time  white  black  result  moves }
-@  for example { "2026-12-04 13:56" "Gery" "Chess level 2" "1-0" "dT<L" },
-@  where the moves are written two characters per ply as in ChessGame
-@  ('0' + square number of the start, then of the end, see save.s).
-@  Games played in this run are not stored yet: their records wait on the
-@  RPL stack in a list (U_LOGN of them, see log_game), and are added to
-@  ChessGames at quit. The game list shows both, newest first: row 0 is
-@  the newest game. A game number g counts from the oldest (0) instead:
-@  g < U_HSTORED is entry g + 1 of ChessGames, larger g are in the list
-@  waiting on the stack.
-@  Resuming a game (F1 in the list) takes its record out. That is done by
-@  building, on the stack, the list of every game but that one: it then
-@  replaces ChessGames at quit (U_GREPL), and U_HSTORED is 0 from then on
-@  since all the games are in the list on the stack.
-@  Records are read with Evaluate and an RPL command built in U_BUF, like
-@    IFERR 'ChessGames' RCL 12 Get Explode DROP THEN END
-@  which leaves the five texts of the record on the stack (Explode puts a
-@  list's items on the stack, then their count, which DROP removes).
-@  Reading a stored record copies nothing: RCL and Get push references.
+@  Every game played gets a record: when it started, the two players,
+@  the result and the moves (two characters per ply, as in the game text,
+@  see save.s). In bytes: a 2-byte length of what follows, the date and
+@  time, White, Black and the result (each a 1-byte length and the
+@  characters), then the moves (a 2-byte length and the characters).
+@  The records stored in ChessData are read where they are (U_DPTR,
+@  U_DSLEN bytes, U_HSTORED records). Those of the games played in this
+@  run are in the new records, a data object on the RPL stack (U_LOGN
+@  records), which main_quit adds to the new ChessData. It is the
+@  object on top of the stack, except while a replay keeps the game in
+@  progress above it, and while a game runs (the search's scratch area).
+@  A game number g counts from the oldest (0): g < U_HSTORED is a stored
+@  record, larger g are new ones. The game list shows them newest first:
+@  row 0 is the newest game.
+@  Resuming a game (F1 in the list) takes its record out: the records
+@  after it in the new records move down. A stored record cannot be
+@  changed (it is in the variable), so the stored records are first
+@  copied in front of the new ones, and then none are stored any more.
+
+@ total_games: -> r0 = games stored plus games recorded in this run
+total_games:
+        ldr r0, [r11, #U_HSTORED]
+        ldr r1, [r11, #U_LOGN]
+        add r0, r0, r1
+        bx lr
 
 @ ----------------------------------------------------------------------------
-@  count_games: U_HSTORED = number of games in ChessGames (0 if none)
+@  find_record: r0 = game number g, r1 = stack level of the new records
+@  -> r0 = address of its record (its 2-byte length), 0 if there is none
+@  Good until the next call that makes an object.
+@    r4 records to skip    r5 level
 @ ----------------------------------------------------------------------------
-count_games:
-        push {r4, lr}
-        movs r0, #0
-        str r0, [r11, #U_HSTORED]
-        ldr r1, [r11, #U_GREPL] @ After a resume every game is in the
-        cmp r1, #0              @ list on the stack: none to count here
-        bne cg_done
-        rpl Depth
-        mov r4, r0
-        ldr r0, =SRC_COUNT
-        ldr r1, [r11, #U_BASE]
-        add r0, r1
-        movs r1, #SRC_COUNT_END - SRC_COUNT
-        rpl Evaluate
-        cmp r0, #0
-        bne cg_done
-        rpl Depth
-        cmp r0, r4
-        ble cg_done
-        add r0, r11, #U_TLEN
-        rpl PopInteger
-        cmp r0, #0
-        bne cg_done
-        ldr r0, [r11, #U_TLEN]
-        str r0, [r11, #U_HSTORED]
-cg_done:
-        pop {r4, pc}
-
-@ ----------------------------------------------------------------------------
-@  fetch_record: r0 = game number g, r1 = 1 if the list of new records is
-@  on top of the RPL stack, 2 if it is just below the top
-@  -> r0 = 1 with the five texts of the record pushed, 0 if it could not
-@  be read (nothing is left on the stack then)
-@    r4 g    r5 level of the list    r6 depth before
-@ ----------------------------------------------------------------------------
-fetch_record:
+find_record:
         push {r4-r6, lr}
         mov r4, r0
         mov r5, r1
-        rpl Depth
-        mov r6, r0
-        add r0, r11, #U_BUF     @ Build the command
         ldr r2, [r11, #U_HSTORED]
-        cmp r4, r2
-        bge fr_new
-        ldr r1, =STR_FRSTORED   @ IFERR 'ChessGames' RCL <g+1>
-        bl put_str
-        adds r1, r4, #1
-        b fr_num
-fr_new:
-        ldr r1, =STR_FRDUP      @ IFERR DUP <g-stored+1>, or OVER
-        cmp r5, #2
-        it eq
-        ldreq r1, =STR_FROVER
-        bl put_str
-        ldr r2, [r11, #U_HSTORED]
-        sub r1, r4, r2
-        adds r1, #1
-fr_num:
-        bl put_num
-        ldr r1, =STR_FREND      @  Get Explode DROP THEN END
-        bl put_str
-        add r1, r11, #U_BUF
-        sub r1, r0, r1
-        add r0, r11, #U_BUF
-        rpl Evaluate
-        rpl Depth               @ Exactly five more: a good record
-        sub r4, r0, r6
-        cmp r4, #5
-        beq fr_ok
-fr_drop:                        @ Anything else: drop it
         cmp r4, #0
-        ble fr_bad
-        ldr r0, =SRC_DROP
-        ldr r1, [r11, #U_BASE]
-        add r0, r1
-        movs r1, #4
-        rpl Evaluate
+        blt frc_none
+        cmp r4, r2
+        bge frc_new
+        ldr r0, [r11, #U_DPTR]  @ A stored record
+        b frc_walk
+frc_new:
+        sub r4, r4, r2          @ A new record: number g - stored
+        ldr r0, [r11, #U_LOGN]
+        cmp r4, r0
+        bge frc_none
+        mov r0, r5
+        add r1, r11, #U_BUF
+        add r2, r11, #U_BUF + 4
+        rpl DataBytes
+        cmp r0, #0
+        bne frc_none
+        ldr r0, [r11, #U_BUF]
+frc_walk:
+        cmp r4, #0              @ Skip r4 records
+        beq frc_done
+        mov r6, r0
+        bl rd16
+        add r0, r0, r6
+        adds r0, #2
         subs r4, #1
-        b fr_drop
-fr_bad:
+        b frc_walk
+frc_none:
         movs r0, #0
+frc_done:
         pop {r4-r6, pc}
-fr_ok:
-        movs r0, #1
-        pop {r4-r6, pc}
+
+@ get_field: r0 = a field of a record, r1 = destination, r2 = room: copy
+@ up to r2 characters and a zero -> r0 = the next field
+get_field:
+        ldrb r3, [r0], #1       @ Length
+        add r12, r0, r3         @ Next field
+        cmp r3, r2
+        it gt
+        movgt r3, r2
+        movs r2, #0
+        strb r2, [r1, r3]
+gfd_loop:
+        cmp r3, #0
+        beq gfd_done
+        ldrb r2, [r0], #1
+        strb r2, [r1], #1
+        subs r3, #1
+        b gfd_loop
+gfd_done:
+        mov r0, r12
+        bx lr
+
+@ read_record: r0 = record: its date (U_GDATE), players (W_NAME, B_NAME),
+@ result (U_RESULT) and moves (as characters, at HIST) -> r0 = length of
+@ the moves (at most HISTMAX plies)
+read_record:
+        push {r4, lr}
+        adds r0, #2             @ (the length)
+        add r1, r11, #U_GDATE
+        movs r2, #16
+        bl get_field
+        add r1, r11, #W_NAME
+        movs r2, #15
+        bl get_field
+        add r1, r11, #B_NAME
+        movs r2, #15
+        bl get_field
+        add r1, r11, #U_RESULT
+        movs r2, #15
+        bl get_field
+        mov r4, r0              @ The moves: their length,
+        bl rd16
+        movw r2, #HISTMAX * 2
+        cmp r0, r2
+        it lt
+        movlt r2, r0
+        adds r1, r4, #2         @ then the characters, into HIST
+        mov r4, r2
+        add r0, r11, #HIST
+        bl copy_bytes
+        mov r0, r4
+        pop {r4, pc}
 
 @ ----------------------------------------------------------------------------
 @  fill_rows: r0 = first row: read the rows of a page into the row cache
@@ -138,24 +147,22 @@ frw_loop:
         sub r0, r7, r4          @ g = total - 1 - row
         subs r0, #1
         movs r1, #1
-        bl fetch_record
+        bl find_record
         cmp r0, #0
         beq frw_bad
-        mov r0, r6              @ Moves: not needed here
-        movs r1, #0
-        bl pop_into
-        add r0, r6, #52         @ Result
-        movs r1, #11
-        bl pop_into
-        add r0, r6, #36         @ Black
-        movs r1, #15
-        bl pop_into
-        add r0, r6, #20         @ White
-        movs r1, #15
-        bl pop_into
-        mov r0, r6              @ Date and time
-        movs r1, #16
-        bl pop_into
+        adds r0, #2
+        mov r1, r6              @ Date and time
+        movs r2, #16
+        bl get_field
+        add r1, r6, #20         @ White
+        movs r2, #15
+        bl get_field
+        add r1, r6, #36         @ Black
+        movs r2, #15
+        bl get_field
+        add r1, r6, #52         @ Result
+        movs r2, #11
+        bl get_field
         b frw_next
 frw_bad:
         movs r0, #63            @ ?
@@ -172,13 +179,6 @@ frw_next:
 frw_done:
         pop {r4-r7, pc}
 
-@ total_games: -> r0 = games stored plus games recorded in this run
-total_games:
-        ldr r0, [r11, #U_HSTORED]
-        ldr r1, [r11, #U_LOGN]
-        add r0, r0, r1
-        bx lr
-
 @ ----------------------------------------------------------------------------
 @  history_screen: the list of past games, newest first -> r0 = 1 if a
 @  game was resumed (the title screen then goes straight to it)
@@ -194,7 +194,6 @@ total_games:
 @ ----------------------------------------------------------------------------
 history_screen:
         push {r4-r7, lr}
-        bl count_games
         bl total_games
         mov r4, r0
         cmp r4, #0
@@ -399,35 +398,27 @@ dh_text:
 @     players, start time. The side and the level come from the names:
 @     Chess level N as White means you played Black at level N, as Black
 @     you played White, and two names mean two players.
-@  4. Its record is taken out: every game is put in one list on the stack
-@     (ChessGames + the new records), the list is opened with Explode,
-@     the record is taken out of the middle with ROLL DROP and the rest
-@     made a list again. That list replaces ChessGames at quit.
-@    r4 game number    r5 total games    r6 length of the moves
+@  4. Its record is taken out (remove_record).
+@    r4 game number    r6 length of the moves
 @ ----------------------------------------------------------------------------
 resume_game:
         push {r4-r6, lr}
         mov r4, r0
         mov r0, r4              @ 1. Its result
         movs r1, #1
-        bl fetch_record
+        bl find_record
         cmp r0, #0
         beq rg_no
-        add r0, r11, #U_BUF     @ (moves: not now)
-        movs r1, #0
-        bl pop_into
-        add r0, r11, #U_RESULT
-        movs r1, #15
-        bl pop_into
-        add r0, r11, #U_BUF     @ (players and date: not now)
-        movs r1, #0
-        bl pop_into
-        add r0, r11, #U_BUF
-        movs r1, #0
-        bl pop_into
-        add r0, r11, #U_BUF
-        movs r1, #0
-        bl pop_into
+        adds r0, #2
+        movs r5, #3             @ (date and players: not now)
+rg_skip:
+        ldrb r1, [r0], #1
+        add r0, r0, r1
+        subs r5, #1
+        bne rg_skip
+        add r1, r11, #U_RESULT
+        movs r2, #15
+        bl get_field
         add r0, r11, #U_RESULT  @ Finished? (anything but *)
         ldrb r1, [r0]
         cmp r1, #42
@@ -447,29 +438,11 @@ rg_go:
 rg_load:
         mov r0, r4              @ 3. The record becomes the game
         movs r1, #1
-        bl fetch_record
+        bl find_record
         cmp r0, #0
         beq rg_no
-        add r0, r11, #HIST      @ Moves, straight into the history
-        movw r1, #HISTMAX * 2
-        bl pop_into
-        ldr r6, [r11, #U_TLEN]
-        movw r0, #HISTMAX * 2
-        cmp r6, r0
-        it gt
-        movgt r6, r0
-        add r0, r11, #U_RESULT
-        movs r1, #15
-        bl pop_into
-        add r0, r11, #B_NAME
-        movs r1, #15
-        bl pop_into
-        add r0, r11, #W_NAME
-        movs r1, #15
-        bl pop_into
-        add r0, r11, #U_GDATE
-        movs r1, #16
-        bl pop_into
+        bl read_record
+        mov r6, r0
         add r0, r11, #W_NAME    @ Side and level from the names
         bl machine_level
         cmp r0, #0
@@ -495,53 +468,166 @@ rg_side:
         bl load_pairs
         bl game_status
         bl unfinished
-        bl total_games          @ 4. Take its record out
-        mov r5, r0
-        ldr r0, =SRC_ALL0       @ Every game in one list: ChessGames
-        movs r1, #SRC_ALL0_END - SRC_ALL0 @ alone,
-        ldr r2, [r11, #U_GLIST]
-        cmp r2, #0
-        beq rg_all
-        ldr r0, =SRC_ALL        @ or ChessGames + the new records,
-        movs r1, #SRC_ALL_END - SRC_ALL
-        ldr r2, [r11, #U_GREPL]
-        cmp r2, #0
-        beq rg_all
-        movs r1, #0             @ or the list there already
-rg_all:
-        cmp r1, #0
-        beq rg_cut
-        ldr r2, [r11, #U_BASE]
-        add r0, r2
-        rpl Evaluate
-rg_cut:
-        add r0, r11, #U_BUF     @ Explode DROP k ROLL DROP n-1 ToList,
-        ldr r1, =STR_CUT1       @ k = total - g: where the record is
-        bl put_str              @ once the list is opened
-        sub r1, r5, r4
-        bl put_num
-        ldr r1, =STR_CUT2
-        bl put_str
-        subs r1, r5, #1
-        bl put_num
-        ldr r1, =STR_TOLIST
-        bl put_str
-        add r1, r11, #U_BUF
-        sub r1, r0, r1
-        add r0, r11, #U_BUF
-        rpl Evaluate
-        movs r0, #1             @ From now on all the games are in that
-        str r0, [r11, #U_GLIST] @ list, which replaces ChessGames
-        str r0, [r11, #U_GREPL]
-        subs r0, r5, #1
-        str r0, [r11, #U_LOGN]
-        movs r0, #0
-        str r0, [r11, #U_HSTORED]
+        mov r0, r4              @ 4. Take its record out
+        bl remove_record
         movs r0, #1
         pop {r4-r6, pc}
 rg_no:
         movs r0, #0
         pop {r4-r6, pc}
+
+@ ----------------------------------------------------------------------------
+@  remove_record: r0 = game number: take its record out of the new
+@  records (on top of the RPL stack). A stored record is taken out of a
+@  copy: all the stored records are first put in front of the new ones
+@  (they are then all new records, none stored). If there is no memory
+@  for that, the record stays.
+@    r4 game number    r5 record    r6 its size    r7 bytes of the new
+@    records
+@ ----------------------------------------------------------------------------
+remove_record:
+        push {r4-r8, lr}
+        mov r4, r0
+        ldr r0, [r11, #U_HSTORED]
+        cmp r4, r0
+        bge rmr_cut
+        bl new_bytes            @ Room for the stored ones in front
+        mov r7, r1
+        ldr r8, [r11, #U_DSLEN]
+        movs r0, #1
+        add r1, r7, r8
+        rpl ResizeData
+        cmp r0, #0
+        bne rmr_done
+        bl new_bytes
+        add r0, r0, r8          @ The new records move up,
+        sub r1, r0, r8
+        mov r2, r7
+        bl move_up
+        bl new_bytes            @ the stored ones go in front
+        ldr r1, [r11, #U_DPTR]
+        mov r2, r8
+        bl copy_bytes
+        ldr r0, [r11, #U_LOGN]  @ All new now
+        ldr r1, [r11, #U_HSTORED]
+        add r0, r0, r1
+        str r0, [r11, #U_LOGN]
+        movs r0, #0
+        str r0, [r11, #U_HSTORED]
+        str r0, [r11, #U_DSLEN]
+rmr_cut:
+        mov r0, r4              @ The record and its size
+        movs r1, #1
+        bl find_record
+        cmp r0, #0
+        beq rmr_done
+        mov r5, r0
+        bl rd16
+        adds r6, r0, #2
+        bl new_bytes            @ The records after it move down
+        add r2, r0, r1          @ (end of the new records
+        add r1, r5, r6          @ minus end of this one)
+        sub r2, r2, r1
+        mov r7, r1
+        mov r0, r5
+        bl copy_bytes
+        bl new_bytes
+        movs r0, #1
+        sub r1, r1, r6
+        rpl ResizeData
+        ldr r0, [r11, #U_LOGN]
+        subs r0, #1
+        str r0, [r11, #U_LOGN]
+rmr_done:
+        pop {r4-r8, pc}
+
+@ new_bytes: -> r0 = address, r1 = length of the new records (on top of
+@ the RPL stack)
+new_bytes:
+        push {r4, lr}
+        movs r0, #1
+        add r1, r11, #U_BUF
+        add r2, r11, #U_BUF + 4
+        rpl DataBytes
+        ldr r0, [r11, #U_BUF]
+        ldr r1, [r11, #U_BUF + 4]
+        pop {r4, pc}
+
+@ ----------------------------------------------------------------------------
+@  log_game: record the current game (nothing for a game without moves)
+@  Its record is added at the end of the new records, on top of the RPL
+@  stack (made longer with ResizeData). If there is no memory for it,
+@  the game is not recorded.
+@    r4 result text    r5 size of the record
+@ ----------------------------------------------------------------------------
+log_game:
+        push {r4-r6, lr}
+        ldr r0, [r11, #U_NHIST]
+        cmp r0, #0              @ No moves: nothing to record
+        beq lgm_done
+        ldr r1, [r11, #U_STATUS] @ Result
+        ldr r4, =STR_UNFIN      @ Left unfinished: *
+        cmp r1, #2
+        blt lgm_res
+        ldr r4, =STR_DRAWN      @ 3 to 6 (stalemate, too long,
+                                @ repetition, fifty moves): a draw
+        bne lgm_res
+        ldrb r2, [r11, #SIDE]   @ Mate: the side to move lost
+        ldr r4, =STR_WWON
+        cmp r2, #0
+        it eq
+        ldreq r4, =STR_BWON
+lgm_res:
+        ldr r0, [r11, #U_BASE]
+        add r4, r0
+        ldr r5, [r11, #U_NHIST] @ Size: 2 + four fields + the moves
+        lsls r5, r5, #1
+        adds r5, #8
+        add r0, r11, #U_GDATE
+        bl cstrlen
+        add r5, r0
+        add r0, r11, #W_NAME
+        bl cstrlen
+        add r5, r0
+        add r0, r11, #B_NAME
+        bl cstrlen
+        add r5, r0
+        mov r0, r4
+        bl cstrlen
+        add r5, r0
+        bl new_bytes            @ Room for it at the end
+        add r1, r1, r5
+        movs r0, #1
+        rpl ResizeData
+        cmp r0, #0
+        bne lgm_done
+        bl new_bytes            @ r6 = where it goes
+        add r6, r0, r1
+        sub r6, r6, r5
+        mov r0, r6              @ Its length
+        subs r1, r5, #2
+        bl wr16
+        adds r0, r6, #2         @ Date and time, players, result
+        add r1, r11, #U_GDATE
+        bl put_field
+        add r1, r11, #W_NAME
+        bl put_field
+        add r1, r11, #B_NAME
+        bl put_field
+        mov r1, r4
+        bl put_field
+        mov r6, r0              @ The moves
+        ldr r1, [r11, #U_NHIST]
+        lsls r1, r1, #1
+        bl wr16
+        adds r0, r6, #2
+        bl put_moves
+        ldr r0, [r11, #U_LOGN]
+        adds r0, #1
+        str r0, [r11, #U_LOGN]
+lgm_done:
+        pop {r4-r6, pc}
+        .ltorg
 
 @ machine_level: r0 = a player's name -> r0 = N if it is Chess level N,
 @ 0 if it is a person
@@ -630,9 +716,10 @@ co_no:
 
 @ ----------------------------------------------------------------------------
 @  replay: r0 = game number: replay that game
-@  The game in progress (if any) is kept as a ChessGame text on the RPL
-@  stack meanwhile, and read back at the end, since the replay uses the
-@  same board, history and names. The record's moves are read into HIST
+@  The game in progress (if any) is kept meanwhile as its game text in a
+@  data object on the RPL stack (keep_game), and read back at the end,
+@  since the replay uses the same board, history and names. Without
+@  memory for that, there is no replay. The record's moves are read into HIST
 @  and checked one by one from the start position (as when a saved game
 @  is loaded); U_RPLEN is how many were legal. The board then goes back
 @  to the start and U_NHIST counts the plies shown: stepping forward is
@@ -649,36 +736,20 @@ replay:
         ldr r5, [r11, #U_SAVED]
         cmp r5, #0
         beq rp_fetch
-        bl build_save           @ Keep the game in progress
+        bl keep_game            @ Keep the game in progress
+        cmp r0, #0
+        bne rp_none
 rp_fetch:
-        mov r0, r4              @ The list of new records is on top, or
-        movs r1, #1             @ under the kept game
+        mov r0, r4              @ The new records are on top, or under
+        movs r1, #1             @ the kept game
         cmp r5, #0
         it ne
         movne r1, #2
-        bl fetch_record
+        bl find_record
         cmp r0, #0
         beq rp_restore
-        add r0, r11, #HIST      @ Moves, straight into the history
-        movw r1, #HISTMAX * 2
-        bl pop_into
-        ldr r6, [r11, #U_TLEN]  @ r6 = their length
-        movw r0, #HISTMAX * 2
-        cmp r6, r0
-        it gt
-        movgt r6, r0
-        add r0, r11, #U_RESULT
-        movs r1, #15
-        bl pop_into
-        add r0, r11, #B_NAME
-        movs r1, #15
-        bl pop_into
-        add r0, r11, #W_NAME
-        movs r1, #15
-        bl pop_into
-        add r0, r11, #U_GDATE
-        movs r1, #16
-        bl pop_into
+        bl read_record          @ Moves, straight into the history
+        mov r6, r0              @ r6 = their length
         movs r0, #16            @ Show it as a two-player game, White
         str r0, [r11, #U_HUMAN] @ at the bottom
         bl start_position
@@ -767,11 +838,49 @@ rp_leave:
 rp_restore:
         cmp r5, #0              @ Back to the game in progress,
         beq rp_fresh
-        bl parse_saved          @ which is on top of the stack
+        bl unkeep_game          @ which is on top of the stack
+rp_none:
         pop {r4-r6, pc}
 rp_fresh:
         bl new_game             @ or a fresh board
         pop {r4-r6, pc}
+
+@ keep_game: push a data object holding the game text of the current
+@ game (a 2-byte length, then the text) -> r0 = 0, or 1 if no memory
+keep_game:
+        push {r4, lr}
+        movw r0, #LOADCAP + 2
+        rpl NewData
+        cmp r0, #0
+        bne kg_done
+        bl new_bytes
+        mov r4, r0
+        adds r0, #2
+        bl put_game
+        sub r1, r0, r4          @ Its length
+        subs r1, #2
+        mov r0, r4
+        bl wr16
+        movs r0, #0
+kg_done:
+        pop {r4, pc}
+
+@ unkeep_game: the game kept by keep_game becomes the game again, and
+@ its data object is dropped
+unkeep_game:
+        push {r4, lr}
+        bl new_bytes
+        mov r4, r0
+        bl rd16                 @ r0 = length of the text
+        adds r1, r4, #2
+        mov r4, r0
+        mov r2, r0
+        add r0, r11, #LOADBUF   @ Copied out before DROP
+        bl copy_bytes
+        bl eval_drop
+        mov r0, r4
+        bl parse_text
+        pop {r4, pc}
 
 @ rp_start: replay: back to the start position
 rp_start:
@@ -918,24 +1027,11 @@ draw_rpanel:
 @ ----------------------------------------------------------------------------
 @  Texts for the game list and the replay
 @ ----------------------------------------------------------------------------
-SRC_COUNT:      .ascii "IFERR 'ChessGames' RCL Size THEN DROP 0 END"
-SRC_COUNT_END:
-SRC_DROP:       .ascii "DROP"
-STR_FRSTORED:   .asciz "IFERR 'ChessGames' RCL "
-STR_FRDUP:      .asciz "IFERR DUP "
-STR_FROVER:     .asciz "IFERR OVER "
-STR_FREND:      .asciz " Get Explode DROP THEN END"
 STR_NOGAMES:    .asciz "No games yet"
 STR_PRESSKEY:   .asciz "Press a key"
 STR_PASTGAMES:  .asciz "Past games ("
 STR_HISTKEYS:   .asciz "ENTER replay  F1 resume  EXIT back"
 STR_VS:         .asciz " - "
-SRC_ALL0:       .ascii "IFERR 'ChessGames' RCL THEN DROP 0 ToList END"
-SRC_ALL0_END:
-SRC_ALL:        .ascii "IFERR 'ChessGames' RCL SWAP + THEN DROP END"
-SRC_ALL_END:
-STR_CUT1:       .asciz "Explode DROP "
-STR_CUT2:       .asciz " ROLL DROP "
 STR_OVER:       .asciz "Game over"
 STR_OVERHELP1:  .asciz "Undo moves (F2) to play on from earlier."
 STR_OVERHELP2:  .asciz "ENTER  resume it anyway"

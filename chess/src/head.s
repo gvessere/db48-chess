@@ -25,9 +25,10 @@
 @  title. EXIT while I think makes me move now.
 @  Pawns always promote to queens.
 @
-@  Variables: ChessGame keeps an unfinished game, ChessGames every game
-@  played (date and time, players, result, moves), ChessPlayers the names
-@  of the players. They are all written when you quit.
+@  Everything Chess keeps is in one variable, ChessData (a data object):
+@  an unfinished game, the names of the players, and every game played
+@  (date and time, players, result, moves). It is written when you quit.
+@  Needs native API 5 (data objects).
 @  The title screen also shows the players (4 and 5 choose them, Guest or
 @  a name, or type a new one) and F2 lists the past games: pick one with
 @  ENTER to replay it move by move, or F1 to resume it (F1 new game puts
@@ -45,7 +46,7 @@
 @    ui.s      keys, power, drawing, the board, the panel, the game loop
 @    players.s the player names: the list, choosing, typing a new name
 @    history.s the list of past games, their replay and resuming them
-@    save.s    the ChessGame and ChessGames variables
+@    save.s    the ChessData variable: reading it, writing it
 @    data.s    font, piece pictures and title lettering (generated)
 @    end.s     a label at the end of the program
 @
@@ -195,14 +196,14 @@
         .equ U_EXITARM, 344     @ EXIT was pressed once
         .equ U_MODE, 348        @ Drawing colour: 0 white 1 black 2 grey 3 dots
         .equ U_MSG, 352         @ Message on the status line
-        .equ U_LOGN, 356        @ Games recorded this run: their list of
-                                @ records waits on the RPL stack
+        .equ U_LOGN, 356        @ Games recorded this run: in the new
+                                @ records, on the RPL stack (history.s)
         .equ U_BUF, 360         @ 64-byte text buffer
         .equ U_SAVED, 424       @ 1 if a game is unfinished
         .equ U_NEWSIDE, 428     @ Your colour for a new game
-        .equ U_TLEN, 432        @ Length for PopText
-        .equ U_CWPOS, 436       @ Text being built: bytes in SAVEBUF,
-        .equ U_CWN, 440         @ and texts already pushed
+                                @ 432: free
+        .equ U_GPTR, 436        @ The unfinished game in ChessData: its
+        .equ U_GLEN, 440        @ text and length (0 if none)
         .equ U_CLKWK, 444       @ Clock wakeup bit when we started
         .equ U_GDATE, 448       @ When the game started: YYYY-MM-DD HH:MM + 0
         .equ U_RTC, 468         @ Time from rtc_read (DMCP tm_t: hour, min,
@@ -213,7 +214,7 @@
         .equ U_PDIRTY, 484      @ 1 if the player list changed (store it)
         .equ U_REPLAY, 488      @ 1 while a past game is replayed
         .equ U_RPLEN, 492       @ Plies in the game being replayed
-        .equ U_HSTORED, 496     @ Games stored in ChessGames
+        .equ U_HSTORED, 496     @ Records stored in ChessData
         .equ U_HSEL, 500        @ Selected row of the game list (0 = newest)
         .equ U_HCACHE, 504      @ First row in the row cache, -1 if none
 @ Big areas
@@ -240,10 +241,8 @@
                                 @ a capital
         .equ U_RESULT, 2992     @ Result of the replayed game, 15 chars + 0
         .equ U_NAMEBUF, 3008    @ Name being typed, 15 chars + 0
-        .equ U_GLIST, 3024      @ 1 if a list of game records waits on
-                                @ the RPL stack (see log_game)
-        .equ U_GREPL, 3028      @ 1 if that list holds all the games and
-                                @ replaces ChessGames (after a resume)
+        .equ U_DPTR, 3024       @ The records stored in ChessData: where
+        .equ U_DSLEN, 3028      @ they start, and their bytes
 @ The position state that make keeps up to date along with the board.
 @ The search saves these words (STATEW bytes) and puts them back
 @ after unmake_board
@@ -283,7 +282,8 @@
         .equ U_TTNOISE, 3956    @ Evaluation noise of the hash table entries
         .equ U_DMCP, 3960       @ DMCP for this calculator (see here)
         .equ U_SDB, 3964        @ DMCP's system data for this calculator
-        .equ WORK, 3972         @ Size of the whole work area
+        .equ WORK, 3976         @ Size of the whole work area (a multiple
+                                @ of 8: the stack stays 8-byte aligned)
 @ (Offsets added to r11 with add must be ARM modified immediates: a byte
 @ shifted left, like 3072 = 0xC0 << 4. Those used with ldr/str need not.)
 @ Areas shared while nothing else uses them
@@ -291,9 +291,8 @@
         .equ HROWMAX, 6         @ of 64 bytes (date, white, black, result)
         .equ LOADBUF, HIST - 64 @ A saved game is read here: the moves end
         .equ LOADCAP, W_NAME - LOADBUF @ up in HIST (1280 bytes)
-        .equ SAVEBUF, MOVES + 512 @ Text buffer, 512 bytes (shares MOVES:
-                                @ only used when no search is running)
-        .equ CWMAX, 440         @ Push the text when it gets this long
+        .equ DATAMAX, 6 + LOADCAP + 1 + PLAYMAX * 16 @ ChessData's size,
+                                @ but for the records
 
 @ Search constants. Scores are in centipawns (a pawn is 100).
         .equ INF, 32000         @ Bigger than any score
@@ -364,6 +363,15 @@ here:
 model_set:
         str r0, [r11, #U_DMCP]  @ Calls add the entry offset to this
         str r1, [r11, #U_SDB]
+        ldr r0, [r9]            @ Native API 5 at least (data objects)?
+        cmp r0, #5
+        bhs api_ok
+        ldr r0, =STR_OLDAPI     @ No: say so, and stop
+        ldr r1, [r11, #U_BASE]
+        add r0, r1
+        rpl Error
+        b mq_error
+api_ok:
         movs r0, #0             @ Where is line 0 of the screen buffer?
         ldr r3, [r11, #U_DMCP]
         addw r3, r3, #LINE_ADDR
@@ -374,9 +382,6 @@ model_set:
         movs r0, #0
         str r0, [r11, #U_HUMAN] @ you play White,
         str r0, [r11, #U_NEWSIDE]
-        str r0, [r11, #U_LOGN]  @ no game to add to ChessGames yet
-        str r0, [r11, #U_GLIST]
-        str r0, [r11, #U_GREPL]
         str r0, [r11, #U_REPLAY]
         add r0, r11, #MOVES     @ The move stack starts empty
         str r0, [r11, #MSP]
@@ -400,7 +405,9 @@ model_set:
         str r2, [r11, #U_CLKWK] @ (remember the bit to restore it at quit)
         bic r0, r0, #ST_CLK_WKUP_ENABLE
         str r0, [r1]
-        bl load_players         @ Names from ChessPlayers
+        bl load_data            @ ChessData: players, records, the game
+        cmp r0, #0
+        bne main_fail           @ (no memory even for the new records)
         bl new_game             @ A board for the replays below
         bl load_game            @ An unfinished game from last time?
         bl flush_keys           @ Forget keys pressed while loading
@@ -429,20 +436,17 @@ main_play:
 
 @ Quitting. Storing a variable (STO) moves objects in RPL memory, and our
 @ own Code object can move with them while it runs. So nothing is stored
-@ while we run: what must be stored is pushed on the RPL stack, and the
-@ very last thing we do is jump to Evaluate with an RPL command that
-@ stores it all (SRC_QUIT in save.s). Evaluate then returns straight to
-@ DB48x, not to us. The stack is then, from the bottom:
-@    L  the new game records (a list), or 0 if no game was played.
-@       After a resume (U_GREPL) it is the whole new ChessGames instead
-@    P  the player list, or 0 if it did not change
-@    G  the unfinished game (a text), or 0 to purge ChessGame
-@ L is already there if games were played or one was resumed (U_GLIST).
-@ SRC_QUIT adds L to ChessGames, SRC_QUITR stores it as ChessGames. If a push fails (no memory) the stack is not what SRC_QUIT
-@ expects, so it is left as it is and nothing is stored.
-@    r4 depth when we started quitting    r5 depth expected at the end
+@ while we run: the new ChessData is built in a data object on the RPL
+@ stack, and the very last thing we do is jump to Evaluate with an RPL
+@ command that stores it (SRC_QUIT in save.s), drops the new records
+@ under it, and has DB48x redraw its screen. Evaluate then returns straight to DB48x, not to us.
+@ The new ChessData: the game, the players and the stored records
+@ (build_data), then the new records. It is made big enough first
+@ (DATAMAX and the records), then cut to what was written. Without
+@ memory for it, nothing is stored: the new records are just dropped.
+@    r4 the new ChessData    r5 write position
 main_quit:
-        bl release_scratch      @ (the scratch text is dropped already)
+        bl release_scratch      @ (the scratch area is dropped already)
         bl clear_screen         @ Leave a blank screen, DB48x redraws it
         bl refresh
         ldr r1, [r11, #U_SDB]   @ Clock wakeups back as they were
@@ -450,44 +454,47 @@ main_quit:
         ldr r2, [r11, #U_CLKWK]
         orr r0, r0, r2
         str r0, [r1]
-        rpl Depth
-        mov r4, r0
-        adds r5, r4, #2         @ P and G to come,
-        ldr r0, [r11, #U_GLIST]
+        bl new_bytes            @ How big it can be
+        ldr r0, [r11, #U_DSLEN]
+        add r0, r0, r1
+        movw r1, #DATAMAX
+        add r0, r0, r1
+        rpl NewData
+        ldr r4, =SRC_QUITM      @ (no memory: DROP the new records)
+        movs r5, #SRC_QUITM_END - SRC_QUITM
         cmp r0, #0
-        bne mq_players
-        adds r5, #1             @ and L too: push 0 for it
-        movs r0, #0
-        rpl PushInteger
-mq_players:
-        bl players_push         @ P
-        ldr r0, [r11, #U_SAVED] @ G: save the game, or 0 to forget the
-        cmp r0, #0              @ old one
-        bne mq_game
-        movs r0, #0
-        rpl PushInteger
-        b mq_check
-mq_game:
-        bl build_save           @ Push the ChessGame text
-mq_check:
-        rpl Depth               @ Everything pushed?
-        cmp r0, r5
-        bne mq_error
-        ldr r0, =SRC_QUIT       @ r0, r1 = command text and its length
-        ldr r1, [r11, #U_GREPL] @ (SRC_QUITR when L replaces ChessGames)
-        cmp r1, #0
-        it ne
-        ldrne r0, =SRC_QUITR
-        ldr r2, [r11, #U_BASE]  @ (label offset -> real address; the
-        add r0, r2              @ text ends with a zero)
+        bne mq_eval
+        bl new_bytes            @ Write it
         mov r4, r0
-        bl cstrlen
-        mov r1, r0
-        mov r0, r4
+        bl build_data
+        mov r5, r0
+        movs r0, #2             @ The new records, after the rest
+        add r1, r11, #U_BUF
+        add r2, r11, #U_BUF + 4
+        rpl DataBytes
+        mov r0, r5
+        ldr r1, [r11, #U_BUF]
+        ldr r2, [r11, #U_BUF + 4]
+        bl copy_bytes
+        sub r1, r0, r4          @ Cut it to what was written
+        movs r0, #1
+        rpl ResizeData
+        ldr r4, =SRC_QUIT       @ Then store it
+        movs r5, #SRC_QUIT_END - SRC_QUIT
+mq_eval:
+        ldr r0, [r11, #U_BASE]  @ r0, r1 = command text and its length
+        add r0, r4              @ (label offset -> real address)
+        mov r1, r5
         ldr r12, [r9, #Evaluate] @ Address of DB48x's Evaluate service
         add sp, sp, #WORK       @ Free the work area and restore the
         pop {r3-r11, lr}        @ registers, with lr = DB48x's return
         bx r12                  @ Evaluate returns to DB48x directly
+main_fail:
+        ldr r1, [r11, #U_SDB]   @ Clock wakeups back as they were
+        ldr r0, [r1]
+        ldr r2, [r11, #U_CLKWK]
+        orr r0, r0, r2
+        str r0, [r1]
 mq_error:
         add sp, sp, #WORK
         pop {r3-r11, pc}        @ Plain return to DB48x

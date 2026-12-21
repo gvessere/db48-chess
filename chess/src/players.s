@@ -2,79 +2,26 @@
 @ ============================================================================
 @  Players: names for the games
 @ ============================================================================
-@  The known players are kept in the RPL variable ChessPlayers, a list of
-@  texts like { "Gery" "Sam" }, most recently chosen first. While the
-@  game runs they are copied in PLAYERS (PLAYMAX entries of 16 bytes,
+@  The known players are kept in ChessData (save.s), most recently chosen
+@  first. While the game runs they are in PLAYERS (PLAYMAX entries of 16 bytes,
 @  each a name of up to 15 characters and a zero), U_NPLAY of them.
 @  The title screen shows who plays: U_SEL1 and U_SEL2 are indexes in
 @  PLAYERS, or -1 for Guest. Against the machine U_SEL1 is you; in a
 @  two-player game U_SEL1 plays White and U_SEL2 Black.
 @  Choosing a player moves it to the front of the list, so next time it
-@  is chosen already. The list is only written back (at quit) if it
-@  changed (U_PDIRTY): a player was chosen, added or deleted.
+@  is chosen already. U_PDIRTY tells that the list changed: a player was
+@  chosen, added or deleted.
 @  A new game copies the names into W_NAME and B_NAME (the machine is
-@  called Chess level N), where they stay with the game: in ChessGame
-@  if it is left unfinished, and in its record in ChessGames.
+@  called Chess level N), where they stay with the game: in ChessData if
+@  it is left unfinished, and in its record.
 
 @ ----------------------------------------------------------------------------
-@  load_players: read ChessPlayers into PLAYERS
-@  Evaluates IFERR 'ChessPlayers' RCL Explode THEN DROP 0 END, which
-@  leaves the names and their count on the stack (Explode on a list), or
-@  just 0 if there is no such variable. The names come off the stack last
-@  first. Names past PLAYMAX are dropped. Default choice: the first two
-@  players, or Guest.
-@    r4 depth before    r5 number of names    r6 index
+@  players_default: the players chosen to begin with: the first two
+@  players (for White, or you, and for Black), or Guest
 @ ----------------------------------------------------------------------------
-load_players:
-        push {r4-r6, lr}
-        movs r0, #0
-        str r0, [r11, #U_NPLAY]
-        str r0, [r11, #U_PDIRTY]
-        rpl Depth
-        mov r4, r0
-        ldr r0, =SRC_LOADP
-        ldr r1, [r11, #U_BASE]
-        add r0, r1
-        movs r1, #SRC_LOADP_END - SRC_LOADP
-        rpl Evaluate
-        cmp r0, #0
-        bne lp_sel
-        rpl Depth               @ The count must be there
-        cmp r0, r4
-        ble lp_sel
-        add r0, r11, #U_TLEN    @ r5 = count
-        rpl PopInteger
-        cmp r0, #0
-        bne lp_sel
-        ldr r5, [r11, #U_TLEN]
-        cmp r5, #200            @ Not a sensible list: leave it alone
-        bhi lp_sel
-        subs r6, r5, #1         @ Last name first
-lp_pop:
-        cmp r6, #0
-        blt lp_count
-        cmp r6, #PLAYMAX
-        bge lp_drop
-        add r0, r11, #PLAYERS   @ PLAYERS + 16 * index
-        add r0, r0, r6, lsl #4
-        movs r1, #15
-        bl pop_into
-        b lp_next
-lp_drop:
-        add r0, r11, #U_BUF     @ Too many: read it and forget it
-        movs r1, #0
-        bl pop_into
-lp_next:
-        subs r6, #1
-        b lp_pop
-lp_count:
-        cmp r5, #PLAYMAX
-        it gt
-        movgt r5, #PLAYMAX
-        str r5, [r11, #U_NPLAY]
-lp_sel:
-        ldr r1, [r11, #U_NPLAY] @ Default: first player for White (or
-        mvn r0, #0              @ you), second for Black, else Guest
+players_default:
+        ldr r1, [r11, #U_NPLAY]
+        mvn r0, #0
         cmp r1, #0
         it gt
         movgt r0, #0
@@ -84,67 +31,34 @@ lp_sel:
         it gt
         movgt r0, #1
         str r0, [r11, #U_SEL2]
-        pop {r4-r6, pc}
+        bx lr
 
 @ ----------------------------------------------------------------------------
-@  players_push: push the player list for SRC_QUIT: if it changed, a list
-@  of the names (pushed one by one, then n ToList), else the integer 0
+@  put_players: r0 = where to write: the players as ChessData keeps them:
+@  how many (a byte), then each name (a byte for its length, then the
+@  characters) -> r0 = end
+@    r4 write position    r5 player
 @ ----------------------------------------------------------------------------
-players_push:
-        push {r4, r5, lr}
-        ldr r0, [r11, #U_PDIRTY]
-        cmp r0, #0
-        bne pp_list
-        movs r0, #0             @ Unchanged: 0
-        rpl PushInteger
-        pop {r4, r5, pc}
-pp_list:
-        ldr r5, [r11, #U_NPLAY]
-        movs r4, #0
-pp_loop:
-        cmp r4, r5
-        bge pp_make
-        add r0, r11, #PLAYERS
-        add r0, r0, r4, lsl #4
-        bl push_cstr
-        adds r4, #1
-        b pp_loop
-pp_make:
-        add r0, r11, #U_BUF     @ n ToList
-        mov r1, r5
-        bl put_num
-        ldr r1, =STR_TOLIST
-        bl put_str
-        add r1, r11, #U_BUF     @ r1 = length of the command
-        sub r1, r0, r1
-        add r0, r11, #U_BUF
-        rpl Evaluate
-        pop {r4, r5, pc}
+put_players:
+        push {r4-r6, lr}
+        ldr r1, [r11, #U_NPLAY]
+        strb r1, [r0], #1
+        movs r5, #0
+ppl_loop:
+        ldr r1, [r11, #U_NPLAY]
+        cmp r5, r1
+        bge ppl_done
+        add r1, r11, #PLAYERS
+        add r1, r1, r5, lsl #4
+        bl put_field
+        adds r5, #1
+        b ppl_loop
+ppl_done:
+        pop {r4-r6, pc}
 
 @ ----------------------------------------------------------------------------
 @  Small helpers for names and texts
 @ ----------------------------------------------------------------------------
-
-@ pop_into: r0 = buffer, r1 = room: pop a text from the RPL stack into the
-@ buffer, keeping at most r1 bytes and a zero after them -> r0 = 0 if it
-@ worked. U_TLEN is left with the full length of the text.
-pop_into:
-        push {r4, r5, lr}
-        mov r4, r0
-        mov r5, r1
-        str r1, [r11, #U_TLEN]
-        add r1, r11, #U_TLEN
-        rpl PopText             @ r0 = buffer, r1 = &room
-        cmp r0, #0
-        bne pi_done
-        ldr r1, [r11, #U_TLEN]  @ Zero after what was kept
-        cmp r1, r5
-        it hi
-        movhi r1, r5
-        movs r2, #0
-        strb r2, [r4, r1]
-pi_done:
-        pop {r4, r5, pc}
 
 @ cstrlen: r0 = address of a zero-terminated text -> r0 = its length
 cstrlen:
@@ -156,17 +70,6 @@ csl_loop:
         sub r0, r1, r0
         subs r0, #1
         bx lr
-
-@ push_cstr: r0 = address of a zero-terminated text: push it on the RPL
-@ stack as a text object -> r0 = 0 if it worked
-push_cstr:
-        push {r4, lr}
-        mov r4, r0
-        bl cstrlen
-        mov r1, r0
-        mov r0, r4
-        rpl PushText
-        pop {r4, pc}
 
 @ copy16: r0 = destination, r1 = source: copy one 16-byte name slot
 copy16:
@@ -743,9 +646,6 @@ KEYLETTERS:
         .byte 0, 84, 85, 86, 87                 @ down T U V W (4 5 6 x)
         .byte 0, 88, 89, 90, 0                  @ SHIFT X Y Z (1 2 3) -
         .byte 0, 0, 0, 32                       @ EXIT 0 . R/S = space
-SRC_LOADP:      .ascii "IFERR 'ChessPlayers' RCL Explode THEN DROP 0 END"
-SRC_LOADP_END:
-STR_TOLIST:     .asciz " ToList"
 STR_GUEST:      .asciz "Guest"
 STR_MACHINE:    .asciz "Chess level "
 STR_PICKW:      .asciz "White player"

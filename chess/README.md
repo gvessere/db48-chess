@@ -224,27 +224,28 @@ resumes it from there later.
 
 ## Variables
 
-- `ChessGame`: the unfinished game, with its players and start time,
-  offered again next time.
-- `ChessGames`: every game played, oldest first. Each game is a list of the
-  date and time, White, Black, the result and the moves, for example:
+Everything Chess keeps is in one variable, `ChessData`, a data object
+(it needs a DB48X with native API 5, which has data objects). It holds:
 
-  ```
-  { "2026-12-04 13:56" "Gery" "Chess level 2" "1-0" "dT<L…" }
-  ```
+- the unfinished game, with its players and start time, offered again
+  next time;
+- the player names, the most recently chosen first;
+- every game played, oldest first: the date and time, White, Black, the
+  result and the moves.
 
-  The moves are kept compactly, two characters per ply: `'0'` plus the
-  square number (a8 = 0 … h1 = 63) of the start, then of the end. That
-  keeps the record small; the game shows them in full in the replay.
-- `ChessPlayers`: the player names, e.g. `{ "Gery" "Sam" }`, the most
-  recently chosen first. You can also edit this list yourself, as long as
-  it stays a list of texts.
+The moves are kept compactly, two characters per ply: `'0'` plus the
+square number (a8 = 0 … h1 = 63) of the start, then of the end. That
+keeps the record small; the game shows them in full in the replay. A
+resumed game is taken out of the records.
 
-After a resume, `ChessGames` is rewritten without the resumed game.
-All three are written when you quit, in one final step, because storing a
-variable can move the running code in RPL memory. Older saves (`CHESS2` and
-the first format) still load. The `ChessLog` text from the previous
-version is no longer written: you can purge it.
+`ChessData` is written when you quit, in one final step, because storing a
+variable can move the running code in RPL memory. Chess then has DB48x
+redraw its whole screen (`0 FREEZE`). While a game runs, the search's
+memory and the games played in this run are data objects of their own,
+which are never stored.
+
+The variables of earlier versions (`ChessGame`, `ChessGames`,
+`ChessPlayers`, `ChessLog`) are no longer read: you can purge them.
 
 ## Power
 
@@ -260,9 +261,9 @@ display and timers off); EXIT/ON wakes it with the game as it was.
 | `src/engine.s` | 0x88 board, move generator, search, evaluation, the memory borrowed for the search |
 | `src/evaldata.s` | Evaluation and move tables, the levels (generated) |
 | `src/ui.s` | Screen, keys, board drawing, animation, panel, title, power handling |
-| `src/players.s` | `ChessPlayers`, choosing players, typing names, the game's names, date and time |
-| `src/history.s` | `ChessGames` records: the list of past games, the replay and resuming |
-| `src/save.s` | `ChessGame` load/save and recording games |
+| `src/players.s` | The players: choosing them, typing names, the game's names, date and time |
+| `src/history.s` | The records: the list of past games, the replay and resuming |
+| `src/save.s` | `ChessData`: reading it at the start, writing it at quit |
 | `src/data.s` | Font, piece sprites and title lettering (generated) |
 | `src/end.s` | The end of the program |
 | `tools/build.py` | Builds the release files into `dist/` and the test program into `build/` |

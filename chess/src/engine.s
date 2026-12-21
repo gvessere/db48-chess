@@ -1507,24 +1507,24 @@ sg_copy:
 @ ----------------------------------------------------------------------------
 @  with_scratch: r0 = routine (label offset) -> r0 = what it returns
 @  Runs a search routine with its scratch area (U_SCR, see SC_ in
-@  head.s) and a hash table as big as memory allows, then gives them
-@  back. The work area on the stack is too small for them, and native
-@  code has no way to allocate memory. But a text object pushed on the
-@  RPL stack is memory too: we push one of the right size (copied from
-@  the start of the flash, whatever is there), find where it is, and use
-@  its bytes. FreeMemory tells how big it can be, keeping RESERVE free.
-@  Nothing else is allocated while the search runs, so it cannot move.
-@  The text is found by its first 16 bytes, which are those of the
-@  flash: we look for them after our own code, where new objects go,
-@  and clear them once found, so that an old copy is never found again.
-@  The text then stays on the RPL stack (U_KEEP) and the next search uses
-@  it again, hash table included: nothing else uses the RPL stack during
-@  a game, so it does not move. It is known again by a signature in the
-@  16 bytes before the area. release_scratch drops it (PopText) when the
-@  game is left. If memory is too short, the scratch area is taken on
-@  our stack instead, with a hash table of one entry, for one search.
-@    r4 routine    r5 1 if the text is on the RPL stack    r6 1 if on
+@  head.s) and a hash table as big as memory allows. The work area on
+@  the stack is too small for them, so they are in a data object pushed
+@  on the RPL stack (NewData), whose bytes DataBytes finds. FreeMemory
+@  tells how big it can be, keeping RESERVE free. The area starts at the
+@  first multiple of 8 in it. Nothing else is allocated while the search
+@  runs, so it does not move meanwhile.
+@  The data object then stays on the RPL stack (U_KEEP) and the next
+@  search uses it again, hash table included: nothing else uses the RPL
+@  stack during a game. Garbage collection can move it in between, which
+@  DataBytes tells: if the area then starts elsewhere than a multiple of
+@  8 further, what it holds is not where the search expects it, and it is
+@  used as a new area (cleared by prep). release_scratch drops it when
+@  the game is left. It is never stored. If memory is too short, the
+@  scratch area is taken on our stack instead, with a hash table of one
+@  entry, for one search.
+@    r4 routine    r5 1 if the area is on the RPL stack    r6 1 if on
 @    our stack    r7 hash table bytes    r8 1 if kept from last time
+@    r12 the area
 @ ----------------------------------------------------------------------------
 with_scratch:
         push {r4-r8, lr}
@@ -1538,23 +1538,16 @@ with_scratch:
         beq ws_new
         movs r0, #0
         str r0, [r11, #U_KEEP]
-        ldr r12, [r11, #U_SCR]  @ Check the signature before it
-        sub r12, r12, #16
-        adr r0, ws_sig
-        ldm r0, {r0, r1}
-        ldm r12, {r2, r3}
-        cmp r0, r2
-        it eq
-        cmpeq r1, r3
-        bne ws_new
-        ldr r0, [r12, #8]
-        cmp r0, r11
-        bne ws_new
-        ldr r0, [r12, #12]
-        ldr r1, [r11, #U_BASE]
-        cmp r0, r1
-        bne ws_new
-        movs r5, #1             @ Yes: use it again, hash table and all
+        bl ws_bytes             @ Where is it now?
+        cmp r0, #0
+        bne ws_new              @ (gone: should not happen)
+        movs r5, #1
+        ldr r0, [sp, #4]        @ Its hash table: the rest of it
+        movw r1, #FIXED + 64
+        sub r7, r0, r1
+        ldr r0, [r11, #U_SCR]   @ The same place: use it again,
+        cmp r0, r12             @ hash table and all
+        bne ws_setup
         movs r8, #1
         ldr r0, [r11, #U_MBASE] @ (move lists in it again)
         add r0, r0, #2048 - 440
@@ -1582,55 +1575,19 @@ ws_new:
         clz r0, r7              @ The largest power of two not above it
         mov r1, #0x80000000
         lsr r7, r1, r0
-        add r1, r7, #FIXED + 64
-        mov r0, #0x08000000
-        rpl PushText
+        add r0, r7, #FIXED + 64 @ The area, its hash table, and room to
+        rpl NewData             @ start at a multiple of 8
         cmp r0, #0
         bne ws_low
         movs r5, #1
-        mov r12, #0x08000000    @ The 16 bytes to look for
-        ldm r12, {r1, r2, r3, r8}
-        ldr r12, [r11, #U_BASE] @ From the end of our code
-        ldr r0, =CODE_END
-        add r12, r12, r0
-        add lr, r12, #0x40000
-ws_scan:
-        ldr r0, [r12]
-        cmp r0, r1
-        bne ws_next
-        ldr r0, [r12, #4]
-        cmp r0, r2
-        bne ws_next
-        ldr r0, [r12, #8]
-        cmp r0, r3
-        bne ws_next
-        ldr r0, [r12, #12]
-        cmp r0, r8
-        beq ws_found
-ws_next:
-        add r12, r12, #1
-        cmp r12, lr
-        blo ws_scan
-        bl pop_scratch          @ Not found (should not happen)
+        bl ws_bytes
+        cmp r0, #0
+        beq ws_setup
+        bl pop_scratch          @ (not a data object: should not happen)
         movs r5, #0
         b ws_low
-ws_found:
-        movs r0, #0             @ Forget the mark
-        movs r8, #0             @ (r8 held a word of it: a new area,
-        str r0, [r12]           @ to be cleared, not one kept)
-        str r0, [r12, #4]
-        str r0, [r12, #8]
-        str r0, [r12, #12]
-        add r12, r12, #23       @ The area starts after it, aligned
-        bic r12, r12, #7
-        str r12, [r11, #U_SCR]
-        adr r0, ws_sig          @ Our signature in the 16 bytes before
-        ldm r0, {r0, r1}        @ it, to know it again next time
-        ldr r2, [r11, #U_BASE]
-        sub r3, r12, #16
-        stm r3, {r0, r1}
-        str r11, [r3, #8]
-        str r2, [r3, #12]
+ws_setup:
+        str r12, [r11, #U_SCR]  @ A new area (r8 = 0: prep clears it)
         add r0, r12, #FIXED
         str r0, [r11, #U_TTB]
         lsr r7, r7, #3
@@ -1677,16 +1634,28 @@ ws_nf:
         str r0, [r11, #MSP]
         add r0, r11, #MLIMIT
         str r0, [r11, #U_MLIM]
-        str r5, [r11, #U_KEEP]  @ The text stays for the next search
+        str r5, [r11, #U_KEEP]  @ The area stays for the next search
         mov r0, r4
         add sp, sp, #8
         pop {r4-r8, pc}
+@ ws_bytes: the data object on top of the RPL stack -> r0 = 0 if it is
+@ one, with its length at [sp, #4] (with_scratch's) and r12 = the first
+@ multiple of 8 in it
+ws_bytes:
+        push {r4, lr}
+        movs r0, #1
+        add r1, sp, #8
+        add r2, sp, #12
+        rpl DataBytes
+        ldr r12, [sp, #8]
+        add r12, r12, #7
+        bic r12, r12, #7
+        pop {r4, pc}
 src_free:
         .ascii "FreeMemory"
         .align 2
-ws_sig: .word 0x53534843, 0x48534148 @ "CHSSHASH"
 
-@ release_scratch: drop the scratch text kept on the RPL stack, if any,
+@ release_scratch: drop the scratch area kept on the RPL stack, if any,
 @ so that the RPL stack is as the rest of the program expects it. Called
 @ when a game is left (and at quit). Changes no register.
 release_scratch:
@@ -1696,27 +1665,13 @@ release_scratch:
         beq rsc_done
         movs r0, #0
         str r0, [r11, #U_KEEP]
-        ldr r1, [r11, #U_SCR]   @ Clear the signature: a copy left in
-        sub r1, r1, #16         @ free memory must not be taken for it
-        str r0, [r1]
-        str r0, [r1, #4]
-        str r0, [r1, #8]
-        str r0, [r1, #12]
         bl pop_scratch
 rsc_done:
         pop {r0-r3, r12, pc}
 
-@ pop_scratch: drop the scratch text from the RPL stack (PopText, 0 bytes)
+@ pop_scratch: drop the scratch area from the RPL stack
 pop_scratch:
-        push {r4, lr}
-        sub sp, sp, #8
-        movs r0, #0
-        str r0, [sp]
-        add r0, sp, #4
-        mov r1, sp
-        rpl PopText
-        add sp, sp, #8
-        pop {r4, pc}
+        b eval_drop
         .ltorg
 
 @ ----------------------------------------------------------------------------
