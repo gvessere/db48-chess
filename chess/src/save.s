@@ -724,7 +724,14 @@ SRC_DATA_END:
 @ and 0 FREEZE has DB48x redraw its whole screen (header, stack, menu),
 @ which the game drew over. SRC_QUITM: the same without memory for the
 @ new ChessData (nothing stored)
-SRC_QUIT:       .ascii "'ChessData' STO DROP 0 FREEZE"
+@ ChessData is stored where it was found (RCL also looks in the enclosing
+@ directories, STO does not): up to that directory, STO, and back. Not
+@ found anywhere: in the current directory
+SRC_QUIT:       .ascii "PATH SWAP IFERR 'ChessData' RCL THEN DROP ELSE DROP WHILE IFERR "
+                .ascii "PATH { ChessData } + RCL THEN DROP PATH SIZE 1 > ELSE DROP 0 END "
+                .ascii "REPEAT UPDIR END END IFERR 'ChessData' STO THEN DROP SWAP END "
+                .ascii "WHILE DUP SIZE REPEAT DUP 1 GET EVAL TAIL END DROP "
+                .ascii "DROP 0 FREEZE"
 SRC_QUIT_END:
 SRC_QUITM:      .ascii "DROP 0 FREEZE"
 SRC_QUITM_END:
