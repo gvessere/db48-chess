@@ -312,7 +312,9 @@
         .equ SC_BOARD, 3328     @ Copy of the position (prep)
         .equ SC_SCORES, 3584    @ Ordering scores of the moves
         .equ SC_MOVES, 5632     @ Move lists (2048 bytes)
-        .equ FIXED, 7680        @ Hash table, 8 bytes an entry, from here
+        .equ SC_PAWN, 7680      @ Pawn structure cache: PAWNN entries of 24
+        .equ PAWNN, 512         @ bytes (pterms)
+        .equ FIXED, 19968       @ Hash table, 8 bytes an entry, from here
         .equ STACKSCR, 5664     @ Scratch taken on the stack if memory is low
         .equ RESERVE, 6144      @ RPL memory always left free
 
