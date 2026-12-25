@@ -30,6 +30,39 @@ pterms:
         ldm r12, {r2, r3, r4, r5}
         adr r7, pterm
         movs r8, #0
+        str r8, [sp, #12]       @ No cache entry to fill (yet)
+        ldr r0, [r11, #U_TTMASK] @ The pawn structure part was worked out
+        cmp r0, #0              @ before for these pawns? (Not in the
+        beq pt_calc             @ small area on our stack: no cache)
+        eor r0, r2, r3, ror #7  @ Entry: a hash of the four words
+        eor r0, r0, r4, ror #13
+        eor r0, r0, r5, ror #21
+        ldr r1, =0x9E3779B1
+        mul r0, r0, r1
+        lsr r0, r0, #32 - 9     @ (PAWNN = 512 entries)
+        movs r1, #24
+        ldr r12, [r11, #U_SCR]
+        add r12, r12, #SC_PAWN
+        mla r12, r0, r1, r12    @ r12 = the entry: the four words, the
+        ldm r12, {r0, r1, r6, r10} @ score, files with white pawns, with
+        cmp r0, r2              @ black pawns
+        it eq
+        cmpeq r1, r3
+        it eq
+        cmpeq r6, r4
+        it eq
+        cmpeq r10, r5
+        beq pt_hit
+        str r12, [sp, #12]      @ Not there: work it out, then store it
+        b pt_calc
+pt_hit:
+        ldr r8, [r12, #16]
+        ldrb r0, [r12, #20]
+        str r0, [sp]
+        ldrb r0, [r12, #21]
+        str r0, [sp, #4]
+        b pt_rooks
+pt_calc:
         orr r0, r2, r3          @ Files with white pawns
         orr r0, r0, r0, lsr #16
         orr r0, r0, r0, lsr #8
@@ -146,10 +179,22 @@ pt_bpl:
         b pt_bpl
 pt_bpn:
         cmp r6, #0
-        bne pt_rooks
+        bne pt_store
         movs r6, #32
         ldr r0, [sp, #8]
         b pt_bpl
+pt_store:
+        ldr r12, [sp, #12]      @ Fill the cache entry, if any
+        cmp r12, #0
+        beq pt_rooks
+        add r0, r11, #PAWNW
+        ldm r0, {r0, r1, r2, r3}
+        stm r12, {r0, r1, r2, r3}
+        str r8, [r12, #16]
+        ldr r0, [sp]
+        strb r0, [r12, #20]
+        ldr r0, [sp, #4]
+        strb r0, [r12, #21]
 pt_rooks:
         add r12, r11, #ROOKW
         ldm r12, {r2, r3, r4, r5}

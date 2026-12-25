@@ -42,14 +42,15 @@ def sq88_name(sq):
 
 class Engine:
     """The game started to its title screen, with engine routines callable"""
-    def __init__(self, code=None, sym=None):
+    def __init__(self, code=None, sym=None, count=True):
         self.g = Game(code, ms_step=0)
         self.g.start()
         self.sym = sym or symbols()
         self.mu = self.g.mu
         self.r11 = self.mu.reg_read(UC_ARM_REG_R11)
         self.bytes = 0
-        self.hook(UC_HOOK_BLOCK, self._block)
+        if count:               # counting instructions slows it down
+            self.hook(UC_HOOK_BLOCK, self._block)
         self.bpi = None
 
     def hook(self, kind, fn):

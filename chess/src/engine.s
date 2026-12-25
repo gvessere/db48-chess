@@ -1575,8 +1575,9 @@ ws_new:
         clz r0, r7              @ The largest power of two not above it
         mov r1, #0x80000000
         lsr r7, r1, r0
-        add r0, r7, #FIXED + 64 @ The area, its hash table, and room to
-        rpl NewData             @ start at a multiple of 8
+        movw r0, #FIXED + 64    @ The area, its hash table, and room to
+        add r0, r0, r7          @ start at a multiple of 8
+        rpl NewData
         cmp r0, #0
         bne ws_low
         movs r5, #1
@@ -1720,6 +1721,17 @@ pr_c1:
         str r0, [r1], #4
         cmp r1, r2
         blo pr_c1
+        add r1, r4, #SC_PAWN    @ and the pawn structure cache (none in
+        add r2, r1, #PAWNN * 24 @ the small area on our stack)
+        ldr r3, [r11, #U_TTMASK]
+        cmp r3, #0
+        it eq
+        moveq r2, r1
+pr_cp:
+        cmp r1, r2
+        bhs pr_tt
+        str r0, [r1], #4
+        b pr_cp
 pr_tt:
         ldr r0, [r11, #U_NOISE]
         str r0, [r11, #U_TTNOISE]
@@ -2556,23 +2568,16 @@ mk_add:
         movs r2, #0
         bl psqz
 @ Castling rights: any move from or to e1, a1, h1, e8, a8 or h8 removes
-@ the rights that square stands for (ctab lists square, rights to clear).
+@ the rights that square stands for: ckeep gives, for each square, the
+@ rights a move from or to it keeps.
         ubfx r1, r8, #8, #4     @ r1 = old rights
         cmp r1, #0
         beq mk_side
-        mov r7, r1              @ r7 = new rights
-        adr r0, ctab
-        movs r3, #6
-mk_rl:
-        ldrb r2, [r0], #1
-        ldrb r12, [r0], #1
-        cmp r2, r4
-        it ne
-        cmpne r2, r5
-        it eq
-        biceq r7, r7, r12
-        subs r3, #1
-        bne mk_rl
+        adr r0, ckeep
+        ldrb r2, [r0, r4]
+        ldrb r3, [r0, r5]
+        and r7, r1, r2          @ r7 = new rights
+        and r7, r7, r3
         cmp r7, r1
         beq mk_side
         strb r7, [r11, #CASTLE]
@@ -2584,6 +2589,17 @@ mk_side:
         bl flip_side            @ The other side's turn
         mov r0, r8
         pop {r4-r8, r10, pc}
+@ ckeep: for each 0x88 square, the castling rights a move from or to it
+@ keeps (all but those of e1, a1, h1, e8, a8 and h8)
+ckeep:
+        .byte 7, 15, 15, 15, 3, 15, 15, 11, 15, 15, 15, 15, 15, 15, 15, 15
+        .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+        .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+        .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+        .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+        .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+        .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+        .byte 13, 15, 15, 15, 12, 15, 15, 14, 15, 15, 15, 15, 15, 15, 15, 15
 
 @ ----------------------------------------------------------------------------
 @  unmake_board: r0 move, r1 undo
@@ -3144,7 +3160,6 @@ pa_ret:
 dirs:   .byte -17, -15, 15, 17, -16, -1, 1, 16
 @ ndirs: the 8 knight jumps
 ndirs:  .byte -33, -31, -18, -14, 14, 18, 31, 33
-@ ctab: square, castling rights lost when a move starts or ends there
 @ e8 -> k and q, a8 -> q, h8 -> k, a1 -> Q, h1 -> K, e1 -> K and Q
 ctab:   .byte 0x74, 3, 0x04, 12, 0x77, 1, 0x70, 2, 0x07, 4, 0x00, 8
 @ pchars / pcodes: the letters P N B R Q K p n b r q k and their codes
